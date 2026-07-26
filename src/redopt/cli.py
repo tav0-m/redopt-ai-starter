@@ -1,0 +1,224 @@
+from __future__ import annotations
+
+from pathlib import Path
+
+import pandas as pd
+import typer
+from rich.console import Console
+from rich.table import Table
+
+from redopt.config import Settings
+from redopt.visualization.maps import create_route_map
+
+app = typer.Typer(help="Herramientas de RedOpt AI.")
+console = Console()
+
+
+def _settings() -> Settings:
+    root = Path(__file__).resolve().parents[2]
+    settings = Settings.load(root)
+    settings.ensure_directories()
+    return settings
+
+
+def _route_display_frame(frame: pd.DataFrame) -> pd.DataFrame:
+    display = frame[
+        [
+            "route_id",
+            "direction_id",
+            "primary_destination",
+            "number_of_trips",
+            "destination_count",
+            "has_destination_variants",
+        ]
+    ].copy()
+    variants = (
+        display["has_destination_variants"]
+        .fillna("False")
+        .astype(str)
+        .str.casefold()
+        .isin({"true", "1", "yes", "sí", "si"})
+    )
+    display["has_destination_variants"] = variants.map(
+        {True: "Sí", False: "No"}
+    )
+    return display.rename(
+        columns={
+            "route_id": "Recorrido",
+            "direction_id": "Sentido",
+            "primary_destination": "Destino principal",
+            "number_of_trips": "Viajes",
+            "destination_count": "Destinos",
+            "has_destination_variants": "Variantes",
+        }
+    )
+
+
+def _destination_display_frame(frame: pd.DataFrame) -> pd.DataFrame:
+    display = frame[
+        [
+            "route_id",
+            "direction_id",
+            "destination_clean",
+            "number_of_trips",
+            "trip_share_pct",
+            "is_primary_destination",
+        ]
+    ].copy()
+    display["trip_share_pct"] = pd.to_numeric(
+        display["trip_share_pct"], errors="coerce"
+    ).map(lambda value: f"{value:.2f}%" if pd.notna(value) else "N/D")
+    primary = (
+        display["is_primary_destination"]
+        .fillna("False")
+        .astype(str)
+        .str.casefold()
+        .isin({"true", "1", "yes", "sí", "si"})
+    )
+    display["is_primary_destination"] = primary.map(
+        {True: "Sí", False: "No"}
+    )
+    return display.rename(
+        columns={
+            "route_id": "Recorrido",
+            "direction_id": "Sentido",
+            "destination_clean": "Destino",
+            "number_of_trips": "Viajes",
+            "trip_share_pct": "Participación",
+            "is_primary_destination": "Principal",
+        }
+    )
+
+
+@app.command("list-routes")
+def list_routes(
+    search: str | None = typer.Option(None, help="Filtro de nombre o ID."),
+    limit: int = typer.Option(50, min=1, max=500),
+) -> None:
+    settings = _settings()
+    path = settings.processed_dir / "route_catalog.csv"
+    if not path.exists():
+        raise typer.BadParameter("Ejecuta primero: python run_pipeline.py")
+
+    frame = pd.read_csv(path, dtype=str)
+    if search:
+        mask = frame.astype(str).apply(
+            lambda column: column.str.contains(
+                search, case=False, na=False, regex=False
+            )
+        ).any(axis=1)
+        frame = frame.loc[mask]
+
+    display = _route_display_frame(frame)
+    table = Table(title="Recorridos disponibles")
+    for column in display.columns:
+        table.add_column(
+            column,
+            no_wrap=column in {"Recorrido", "Sentido", "Viajes"},
+        )
+    for _, row in display.head(limit).iterrows():
+        table.add_row(*(str(row[column]) for column in display.columns))
+    console.print(table)
+    console.print(f"Mostrando {min(len(frame), limit)} de {len(frame)}.")
+
+
+@app.command("route-destinations")
+def route_destinations(
+    route: str = typer.Option(..., help="route_id o nombre exacto."),
+    direction: str | None = typer.Option(None, help="Sentido 0 o 1."),
+) -> None:
+    settings = _settings()
+    path = settings.processed_dir / "route_direction_destinations.csv"
+    if not path.exists():
+        raise typer.BadParameter("Ejecuta primero: python run_pipeline.py")
+
+    frame = pd.read_csv(path, dtype=str)
+    query = route.strip().casefold()
+    route_mask = (
+        frame["route_id"].str.strip().str.casefold().eq(query)
+        | frame["route_name"].str.strip().str.casefold().eq(query)
+    )
+    selected = frame.loc[route_mask].copy()
+
+    if selected.empty:
+        console.print(
+            f"[red]No se encontró el recorrido '{route}'.[/red] "
+            "Consulta los disponibles con: python -m redopt.cli list-routes"
+        )
+        raise typer.Exit(code=2)
+
+    if direction is not None:
+        selected = selected.loc[
+            selected["direction_id"].astype(str).eq(str(direction))
+        ]
+        if selected.empty:
+            available = sorted(
+                frame.loc[route_mask, "direction_id"].dropna().unique()
+            )
+            available_text = ", ".join(map(str, available))
+            console.print(
+                f"[red]El recorrido '{route}' no tiene el sentido "
+                f"'{direction}'.[/red] Sentidos disponibles: {available_text}."
+            )
+            raise typer.Exit(code=2)
+
+    selected["_direction_order"] = pd.to_numeric(
+        selected["direction_id"], errors="coerce"
+    )
+    selected["_rank_order"] = pd.to_numeric(
+        selected["destination_rank"], errors="coerce"
+    )
+    selected = selected.sort_values(
+        ["_direction_order", "_rank_order", "destination_clean"],
+        kind="stable",
+    )
+
+    display = _destination_display_frame(selected)
+    table = Table(title=f"Destinos del recorrido {route}")
+    for column in display.columns:
+        table.add_column(
+            column,
+            no_wrap=column in {
+                "Recorrido",
+                "Sentido",
+                "Viajes",
+                "Participación",
+                "Principal",
+            },
+        )
+    for _, row in display.iterrows():
+        table.add_row(*(str(row[column]) for column in display.columns))
+    console.print(table)
+    console.print(f"Mostrando {len(display)} destino(s).")
+
+
+@app.command("map-route")
+def map_route(
+    route: str = typer.Option(..., help="route_id o nombre corto."),
+    direction: str | None = typer.Option(None, help="Sentido 0 o 1."),
+    destination: str | None = typer.Option(
+        None,
+        help="Destino exacto mostrado por route-destinations.",
+    ),
+) -> None:
+    settings = _settings()
+    gtfs_dir = settings.raw_dir / "gtfs"
+    if not gtfs_dir.exists():
+        raise typer.BadParameter("Ejecuta primero: python run_pipeline.py")
+
+    try:
+        output = create_route_map(
+            gtfs_dir=gtfs_dir,
+            output_dir=settings.reports_dir / "maps",
+            route_query=route,
+            direction_id=direction,
+            destination_query=destination,
+        )
+    except ValueError as exc:
+        console.print(f"[red]No se pudo crear el mapa:[/red] {exc}")
+        raise typer.Exit(code=2) from None
+    console.print(f"[green]Mapa creado:[/green] {output}")
+
+
+if __name__ == "__main__":
+    app()

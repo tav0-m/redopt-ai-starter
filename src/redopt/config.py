@@ -1,0 +1,52 @@
+from __future__ import annotations
+
+import os
+from dataclasses import dataclass
+from pathlib import Path
+
+from dotenv import load_dotenv
+
+
+@dataclass(frozen=True)
+class Settings:
+    project_root: Path
+    gtfs_url: str
+    data_dir: Path
+    reports_dir: Path
+
+    @property
+    def raw_dir(self) -> Path:
+        return self.data_dir / "raw"
+
+    @property
+    def interim_dir(self) -> Path:
+        return self.data_dir / "interim"
+
+    @property
+    def processed_dir(self) -> Path:
+        return self.data_dir / "processed"
+
+    @classmethod
+    def load(cls, project_root: Path | None = None) -> "Settings":
+        root = (project_root or Path.cwd()).resolve()
+        load_dotenv(root / ".env")
+
+        return cls(
+            project_root=root,
+            gtfs_url=os.getenv(
+                "DTPM_GTFS_URL",
+                "https://www.dtpm.cl/descargas/gtfs/GTFS_20260704.zip",
+            ),
+            data_dir=root / os.getenv("REDOPT_DATA_DIR", "data"),
+            reports_dir=root / os.getenv("REDOPT_REPORTS_DIR", "reports"),
+        )
+
+    def ensure_directories(self) -> None:
+        for path in (
+            self.raw_dir,
+            self.interim_dir,
+            self.processed_dir,
+            self.reports_dir,
+            self.reports_dir / "maps",
+        ):
+            path.mkdir(parents=True, exist_ok=True)

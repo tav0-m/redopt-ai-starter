@@ -1,0 +1,82 @@
+import pandas as pd
+from typer.testing import CliRunner
+
+from redopt.cli import (
+    _destination_display_frame,
+    _route_display_frame,
+    app,
+)
+
+runner = CliRunner()
+
+
+def test_route_display_frame_uses_readable_destination_columns() -> None:
+    frame = pd.DataFrame(
+        [
+            {
+                "route_id": "L1",
+                "route_name": "L1",
+                "direction_id": "1",
+                "number_of_trips": "1353",
+                "primary_destination": "San Pablo",
+                "destination_count": "4",
+                "has_destination_variants": "True",
+            }
+        ]
+    )
+
+    display = _route_display_frame(frame)
+
+    assert list(display.columns) == [
+        "Recorrido",
+        "Sentido",
+        "Destino principal",
+        "Viajes",
+        "Destinos",
+        "Variantes",
+    ]
+    assert display.loc[0, "Destino principal"] == "San Pablo"
+    assert display.loc[0, "Variantes"] == "Sí"
+
+
+def test_destination_display_frame_formats_percentage_and_primary() -> None:
+    frame = pd.DataFrame(
+        [
+            {
+                "route_id": "L1",
+                "direction_id": "1",
+                "destination_clean": "San Pablo",
+                "number_of_trips": "850",
+                "trip_share_pct": "62.8234",
+                "is_primary_destination": "True",
+            }
+        ]
+    )
+
+    display = _destination_display_frame(frame)
+
+    assert list(display.columns) == [
+        "Recorrido",
+        "Sentido",
+        "Destino",
+        "Viajes",
+        "Participación",
+        "Principal",
+    ]
+    assert display.loc[0, "Participación"] == "62.82%"
+    assert display.loc[0, "Principal"] == "Sí"
+
+
+def test_route_destinations_is_registered() -> None:
+    result = runner.invoke(app, ["route-destinations", "--help"])
+
+    assert result.exit_code == 0
+    assert "--route" in result.stdout
+    assert "--direction" in result.stdout
+
+
+def test_map_route_exposes_destination_option() -> None:
+    result = runner.invoke(app, ["map-route", "--help"])
+
+    assert result.exit_code == 0
+    assert "--destination" in result.stdout
