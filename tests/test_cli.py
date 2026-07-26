@@ -87,3 +87,12 @@ def test_process_demand_is_registered() -> None:
 
     assert result.exit_code == 0
     assert "--input" in result.stdout
+
+
+def test_demand_summary_is_registered() -> None:
+    result = runner.invoke(app, ["demand-summary", "--help"])
+
+    assert result.exit_code == 0
+    assert "--day-type" in result.stdout
+    assert "--period" in result.stdout
+    assert "--top" in result.stdout

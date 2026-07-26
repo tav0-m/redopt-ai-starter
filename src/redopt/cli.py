@@ -7,6 +7,7 @@ import typer
 from rich.console import Console
 from rich.table import Table
 
+from redopt.analysis.demand import DemandSummaryError, build_demand_summary
 from redopt.config import Settings
 from redopt.ingestion.demand import (
     DemandValidationError,
@@ -16,6 +17,15 @@ from redopt.visualization.maps import create_route_map
 
 app = typer.Typer(help="Herramientas de RedOpt AI.")
 console = Console()
+
+
+def _format_number_es(value: object, decimals: int = 1) -> str:
+    formatted = f"{float(value):,.{decimals}f}"
+    return (
+        formatted.replace(",", "\N{NULL}")
+        .replace(".", ",")
+        .replace("\N{NULL}", ".")
+    )
 
 
 def _settings() -> Settings:
@@ -289,6 +299,141 @@ def process_demand(
     )
     console.print(f"Parquet: {result.output_path}")
     console.print(f"Reporte: {result.report_path}")
+
+
+@app.command("demand-summary")
+def demand_summary(
+    day_type: str = typer.Option(
+        "LABORAL",
+        help="LABORAL, SABADO, DOMINGO o FESTIVO.",
+    ),
+    period: str | None = typer.Option(
+        None,
+        help="Período AAAA-MM. Se infiere si existe uno solo.",
+    ),
+    top: int = typer.Option(10, min=1, max=50),
+) -> None:
+    settings = _settings()
+    if period:
+        period_token = period.strip().replace("-", "_")
+        candidates = [
+            settings.processed_dir
+            / f"demand_boardings_{period_token}.parquet"
+        ]
+    else:
+        candidates = sorted(
+            settings.processed_dir.glob("demand_boardings_*.parquet")
+        )
+    existing = [path for path in candidates if path.exists()]
+    if not existing:
+        raise typer.BadParameter(
+            "No existe demanda procesada para la selección. "
+            "Ejecuta primero: python -m redopt.cli process-demand"
+        )
+    if len(existing) > 1:
+        available = ", ".join(
+            path.stem.removeprefix("demand_boardings_").replace("_", "-")
+            for path in existing
+        )
+        raise typer.BadParameter(
+            "Hay más de un período. Indica --period AAAA-MM. "
+            f"Disponibles: {available}"
+        )
+
+    try:
+        summary = build_demand_summary(
+            existing[0],
+            settings.reports_dir,
+            day_type=day_type,
+            top_n=top,
+        )
+    except (DemandSummaryError, OSError, ValueError) as exc:
+        console.print(
+            f"[red]No se pudo construir el resumen:[/red] {exc}"
+        )
+        raise typer.Exit(code=2) from None
+
+    kpis = Table(
+        title=(
+            f"KPIs de demanda — {summary.period} — "
+            f"{summary.day_type}"
+        )
+    )
+    kpis.add_column("Métrica")
+    kpis.add_column("Valor", justify="right")
+    kpis.add_row(
+        "Subidas promedio",
+        _format_number_es(summary.total_average_boardings),
+    )
+    kpis.add_row("Media hora punta", summary.peak_time_slot)
+    kpis.add_row(
+        "Subidas en media hora punta",
+        _format_number_es(summary.peak_average_boardings),
+    )
+    kpis.add_row(
+        "Cobertura demanda BUS en GTFS utilizado",
+        f"{_format_number_es(summary.bus_demand_coverage_pct, 2)}%",
+    )
+    kpis.add_row(
+        "Subidas BUS fuera del GTFS utilizado",
+        _format_number_es(summary.unmatched_bus_average_boardings),
+    )
+    console.print(kpis)
+
+    modes = Table(title="Demanda por modo")
+    modes.add_column("Modo")
+    modes.add_column("Subidas promedio", justify="right")
+    modes.add_column("Participación", justify="right")
+    for row in summary.by_mode:
+        modes.add_row(
+            str(row["mode"]),
+            _format_number_es(row["average_boardings"]),
+            f"{_format_number_es(row['share_pct'], 2)}%",
+        )
+    console.print(modes)
+
+    communes = Table(title=f"Top {top} comunas")
+    communes.add_column("Comuna")
+    communes.add_column("Subidas promedio", justify="right")
+    for row in summary.top_communes:
+        communes.add_row(
+            str(row["commune"]),
+            _format_number_es(row["average_boardings"]),
+        )
+    console.print(communes)
+
+    stops = Table(title=f"Top {top} paraderos BUS")
+    stops.add_column("Paradero")
+    stops.add_column("Comuna")
+    stops.add_column("Subidas promedio", justify="right")
+    for row in summary.top_bus_stops:
+        stops.add_row(
+            str(row["stop_id"]),
+            str(row["commune"]),
+            _format_number_es(row["average_boardings"]),
+        )
+    console.print(stops)
+
+    if summary.unmatched_bus_stops:
+        unmatched = Table(
+            title="Códigos BUS no presentes en el GTFS utilizado"
+        )
+        unmatched.add_column("Código")
+        unmatched.add_column("Código interno")
+        unmatched.add_column("Comuna")
+        unmatched.add_column("Filas", justify="right")
+        unmatched.add_column("Subidas promedio", justify="right")
+        for row in summary.unmatched_bus_stops:
+            unmatched.add_row(
+                str(row["stop_id"]),
+                str(row["stop_internal_id"]),
+                str(row["commune"]),
+                str(row["rows"]),
+                _format_number_es(row["average_boardings"]),
+            )
+        console.print(unmatched)
+
+    console.print(f"Reporte: {summary.report_path}")
 
 
 if __name__ == "__main__":

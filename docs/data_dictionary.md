@@ -86,8 +86,11 @@ El valor original se mantiene para trazabilidad.
 | time_slot | Inicio del bloque de 30 minutos |
 | half_hour_index | Índice entero entre 0 y 47 |
 | average_boardings | Promedio de subidas del tipo de día |
-| matched_to_gtfs | Para buses, indica coincidencia con `stops.stop_id` |
+| matched_to_gtfs | Para buses, indica coincidencia con `stops.stop_id` del GTFS utilizado |
 
 La fuente corresponde a transacciones registradas por medios de pago y no
 incluye una estimación de evasión. Los días laborales se entregan como
 promedio; sábado y domingo corresponden a sus días representativos.
+La ausencia de un código en este GTFS no demuestra que el paradero sea
+inválido: puede reflejar cambios de red entre el período de demanda y la
+vigencia del feed.

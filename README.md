@@ -130,7 +130,33 @@ El comando valida el contrato de columnas, categorías, bloques de 30 minutos,
 valores no negativos y claves duplicadas. Además, homologa los códigos de
 paraderos de buses con `stops.txt` y convierte el resultado a Parquet.
 
-## 8. Actualizar la fuente GTFS
+## 8. Consultar KPIs de demanda
+
+El resumen usa `LABORAL` por defecto:
+
+```powershell
+python -m redopt.cli demand-summary
+```
+
+Seleccionar otro tipo de día y limitar rankings:
+
+```powershell
+python -m redopt.cli demand-summary --day-type SABADO --top 5
+```
+
+Cuando existan varios períodos:
+
+```powershell
+python -m redopt.cli demand-summary --period 2026-04
+```
+
+La salida incluye demanda por modo, media hora punta, comunas, paraderos BUS,
+cobertura respecto del GTFS utilizado y códigos ausentes en ese feed. Esta
+ausencia no implica que el paradero sea inválido: al comparar períodos se debe
+usar un GTFS temporalmente compatible. Cada tipo de día se analiza por
+separado porque representa un día promedio diferente.
+
+## 9. Actualizar la fuente GTFS
 
 La URL se configura en `.env`:
 
@@ -144,7 +170,7 @@ Cuando DTPM publique una versión nueva, cambia esa URL y ejecuta:
 python run_pipeline.py --force-download
 ```
 
-## 9. Resultados generados
+## 10. Resultados generados
 
 ```text
 data/raw/gtfs/
@@ -155,10 +181,11 @@ data/processed/route_summary.csv
 data/processed/demand_boardings_AAAA_MM.parquet
 reports/data_quality_report.json
 reports/demand_quality_report.json
+reports/demand_summary_AAAA_MM_tipo_dia.json
 reports/maps/*.html
 ```
 
-## 10. Criterios de éxito
+## 11. Criterios de éxito
 
 - Cero errores críticos en la validación.
 - Catálogo de recorridos generado.
@@ -166,7 +193,7 @@ reports/maps/*.html
 - Al menos un mapa interactivo generado.
 - Resultados reproducibles desde cero.
 
-## 11. Próximo Sprint
+## 12. Próximo Sprint
 
 Sprint 2 incorpora la matriz real de subidas por parada y estación de abril
 de 2026, homologación de paraderos y análisis de demanda en bloques de 30
