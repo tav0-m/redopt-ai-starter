@@ -1,8 +1,9 @@
-# RedOpt AI — Sprint 1
+# RedOpt AI — Sprint 2
 
-Sistema inicial para descargar, validar, transformar y visualizar el GTFS de Red Movilidad de Santiago.
+Pipeline reproducible para integrar oferta GTFS y demanda observada de Red
+Movilidad de Santiago.
 
-## Resultado del Sprint 1
+## Estado del proyecto
 
 Al completar el pipeline tendrás:
 
@@ -13,12 +14,15 @@ Al completar el pipeline tendrás:
 - Resumen operacional por recorrido.
 - Dataset consolidado de paradas por viaje.
 - Mapa HTML interactivo para cualquier recorrido seleccionado.
+- Demanda promedio por parada y media hora.
+- Etapas diarias agregadas por servicio técnico, parada y media hora.
+- Control cruzado entre dos fuentes oficiales de demanda.
 
 ## 1. Requisitos
 
 - Python 3.11 o 3.12.
 - Git, recomendado.
-- Al menos 2 GB libres.
+- Al menos 5 GB libres para trabajar con la semana de Tabla de Etapas.
 
 ## 2. Instalación rápida en Windows
 
@@ -157,7 +161,49 @@ homologación clasifica cada fila BUS como `CURRENT`, `HISTORICAL`,
 `UNASSIGNED` o `UNMATCHED`; Metro y Tren usan `NOT_APPLICABLE`. Cada tipo de
 día se analiza por separado porque representa un día promedio diferente.
 
-## 9. Actualizar la fuente GTFS
+## 9. Descargar y procesar Tabla de Etapas
+
+La fuente mensual completa pesa cerca de 1,87 GiB. El comando descarga
+directamente sólo el día solicitado desde el ZIP oficial, sin extraer los
+aproximadamente 7,95 GiB de CSV en disco.
+
+Empieza con un día laboral piloto:
+
+```powershell
+python -m redopt.cli download-stages --date 2026-04-13
+python -m redopt.cli process-stages
+```
+
+Para descargar varios días, repite `--date` en una sola línea:
+
+```powershell
+python -m redopt.cli download-stages --date 2026-04-13 --date 2026-04-14 --date 2026-04-15 --date 2026-04-16 --date 2026-04-17
+```
+
+Después, vuelve a ejecutar `process-stages`. El procesamiento:
+
+1. lee los CSV.GZ por bloques;
+2. valida fechas, modos, medias horas y factores de expansión;
+3. agrega por fecha, servicio técnico, parada y media hora;
+4. no lee ni persiste `id_etapa` ni correlativos de viajes;
+5. genera un Parquet compacto y un reporte de calidad.
+
+`technical_service_code` contiene códigos operacionales como `T576 00R`.
+Todavía no debe interpretarse como el código comercial GTFS sin una tabla de
+homologación explícita.
+
+## 10. Comparar las dos fuentes de demanda
+
+```powershell
+python -m redopt.cli compare-stage-demand --day-type LABORAL --period 2026-04 --tolerance-pct 5
+```
+
+El control homologa `BUS` y `ZP` como bus, y `TREN` y `METROTREN` como tren.
+Compara el promedio de los días descargados con la matriz promedio del mismo
+tipo de día. Una diferencia bajo la tolerancia se informa como `OK`; no se
+espera igualdad exacta entre un día particular y un promedio.
+
+## 11. Actualizar la fuente GTFS
 
 La URL se configura en `.env`:
 
@@ -171,7 +217,7 @@ Cuando DTPM publique una versión nueva, cambia esa URL y ejecuta:
 python run_pipeline.py --force-download
 ```
 
-## 10. Resultados generados
+## 12. Resultados generados
 
 ```text
 data/raw/gtfs/
@@ -180,22 +226,29 @@ data/processed/route_direction_destinations.csv
 data/processed/trip_stop_sequence.parquet  # o .csv.gz como respaldo
 data/processed/route_summary.csv
 data/processed/demand_boardings_AAAA_MM.parquet
+data/processed/stage_boardings_AAAA_MM.parquet
 reports/data_quality_report.json
 reports/demand_quality_report.json
 reports/demand_summary_AAAA_MM_tipo_dia.json
+reports/stage_download_manifest.json
+reports/stage_quality_report_AAAA_MM.json
+reports/stage_demand_comparison_AAAA_MM_tipo_dia.json
 reports/maps/*.html
 ```
 
-## 11. Criterios de éxito
+## 13. Criterios de éxito
 
 - Cero errores críticos en la validación.
 - Catálogo de recorridos generado.
 - Recorridos listables desde la terminal.
 - Al menos un mapa interactivo generado.
+- Tabla de Etapas agregada sin identificadores de tarjetas.
+- Comparación entre fuentes dentro de la tolerancia definida.
 - Resultados reproducibles desde cero.
 
-## 12. Próximo Sprint
+## 14. Siguiente etapa
 
-Sprint 2 incorpora la matriz real de subidas por parada y estación de abril
-de 2026, homologación de paraderos y análisis de demanda en bloques de 30
-minutos.
+Construir y validar la homologación entre `technical_service_code` y el
+recorrido-sentido comercial del GTFS. Sólo después se calcularán KPIs y
+modelos de demanda por recorrido, evitando uniones heurísticas que puedan
+asignar pasajeros al servicio equivocado.

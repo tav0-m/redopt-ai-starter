@@ -96,3 +96,28 @@ def test_demand_summary_is_registered() -> None:
     assert "--day-type" in result.stdout
     assert "--period" in result.stdout
     assert "--top" in result.stdout
+
+
+def test_download_stages_is_registered() -> None:
+    result = runner.invoke(app, ["download-stages", "--help"])
+
+    assert result.exit_code == 0
+    assert "--date" in result.stdout
+    assert "--force" in result.stdout
+
+
+def test_process_stages_is_registered() -> None:
+    result = runner.invoke(app, ["process-stages", "--help"])
+
+    assert result.exit_code == 0
+    assert "--input" in result.stdout
+    assert "--chunk-size" in result.stdout
+
+
+def test_compare_stage_demand_is_registered() -> None:
+    result = runner.invoke(app, ["compare-stage-demand", "--help"])
+
+    assert result.exit_code == 0
+    assert "--day-type" in result.stdout
+    assert "--period" in result.stdout
+    assert "--tolerance-pct" in result.stdout

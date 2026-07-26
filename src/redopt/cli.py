@@ -8,10 +8,19 @@ from rich.console import Console
 from rich.table import Table
 
 from redopt.analysis.demand import DemandSummaryError, build_demand_summary
+from redopt.analysis.stage_demand import (
+    StageDemandComparisonError,
+    compare_stage_to_reference_demand,
+)
 from redopt.config import Settings
 from redopt.ingestion.demand import (
     DemandValidationError,
     ingest_demand_workbook,
+)
+from redopt.ingestion.stages import (
+    StageValidationError,
+    aggregate_stage_files,
+    download_stage_days,
 )
 from redopt.visualization.maps import create_route_map
 
@@ -471,6 +480,199 @@ def demand_summary(
         console.print(unmatched)
 
     console.print(f"Reporte: {summary.report_path}")
+
+
+@app.command("download-stages")
+def download_stages(
+    dates: list[str] = typer.Option(
+        ...,
+        "--date",
+        help=(
+            "Día AAAA-MM-DD que se descargará desde el ZIP. "
+            "La opción puede repetirse."
+        ),
+    ),
+    force: bool = typer.Option(
+        False,
+        "--force",
+        help="Reemplaza archivos diarios ya descargados.",
+    ),
+) -> None:
+    settings = _settings()
+    try:
+        results = download_stage_days(
+            archive_url=settings.stages_url,
+            dates=dates,
+            output_dir=settings.raw_dir / "stages",
+            reports_dir=settings.reports_dir,
+            force=force,
+        )
+    except (StageValidationError, OSError, ValueError) as exc:
+        console.print(
+            f"[red]No se pudieron descargar las etapas:[/red] {exc}"
+        )
+        raise typer.Exit(code=2) from None
+
+    for result in results:
+        status = (
+            "reutilizado"
+            if result.reused_existing_file
+            else "descargado y verificado"
+        )
+        size_mib = result.member_size_bytes / (1024**2)
+        console.print(
+            f"[green]{result.service_date}:[/green] {status} "
+            f"({size_mib:.1f} MiB)"
+        )
+        console.print(f"Archivo: {result.output_path}")
+    console.print(
+        "Siguiente paso: python -m redopt.cli process-stages"
+    )
+
+
+@app.command("process-stages")
+def process_stages(
+    input_paths: list[Path] = typer.Option(
+        [],
+        "--input",
+        help=(
+            "CSV.GZ diario de etapas. Puede repetirse. "
+            "Si se omite, se procesan todos los archivos descargados."
+        ),
+    ),
+    chunk_size: int = typer.Option(
+        250_000,
+        "--chunk-size",
+        min=10_000,
+        max=2_000_000,
+        help="Filas leídas por bloque; controla memoria y velocidad.",
+    ),
+) -> None:
+    settings = _settings()
+    selected_paths = input_paths or sorted(
+        (settings.raw_dir / "stages").glob("*.etapas.csv.gz")
+    )
+    if not selected_paths:
+        raise typer.BadParameter(
+            "No hay CSV.GZ en data/raw/stages. Ejecuta primero: "
+            "python -m redopt.cli download-stages --date AAAA-MM-DD"
+        )
+
+    try:
+        result = aggregate_stage_files(
+            source_paths=selected_paths,
+            processed_dir=settings.processed_dir,
+            reports_dir=settings.reports_dir,
+            chunk_size=chunk_size,
+        )
+    except (StageValidationError, OSError, ValueError) as exc:
+        console.print(
+            f"[red]No se pudieron procesar las etapas:[/red] {exc}"
+        )
+        raise typer.Exit(code=2) from None
+
+    console.print("[green]Etapas procesadas correctamente.[/green]")
+    console.print(f"Período: {result.period}")
+    console.print(f"Días: {', '.join(result.service_dates)}")
+    console.print(
+        "Registros fuente / filas agregadas: "
+        f"{result.input_records:,} / {result.output_rows:,}"
+    )
+    console.print(
+        "Subidas expandidas: "
+        f"{_format_number_es(result.total_expanded_boardings)}"
+    )
+    console.print(
+        "Registros no utilizables para servicio-parada: "
+        f"{result.unusable_route_assignment_records:,}"
+    )
+    console.print(
+        "Privacidad: no se persistieron identificadores de tarjetas."
+    )
+    console.print(f"Parquet: {result.output_path}")
+    console.print(f"Reporte: {result.report_path}")
+
+
+@app.command("compare-stage-demand")
+def compare_stage_demand(
+    day_type: str = typer.Option(
+        "LABORAL",
+        "--day-type",
+        help="Tipo de día que se comparará.",
+    ),
+    period: str = typer.Option(
+        "2026-04",
+        "--period",
+        help="Período AAAA-MM.",
+    ),
+    tolerance_pct: float = typer.Option(
+        5.0,
+        "--tolerance-pct",
+        min=0.0,
+        max=100.0,
+        help="Diferencia porcentual absoluta máxima aceptada.",
+    ),
+) -> None:
+    settings = _settings()
+    period_token = period.strip().replace("-", "_")
+    stage_path = (
+        settings.processed_dir
+        / f"stage_boardings_{period_token}.parquet"
+    )
+    demand_path = (
+        settings.processed_dir
+        / f"demand_boardings_{period_token}.parquet"
+    )
+    try:
+        result = compare_stage_to_reference_demand(
+            stage_path=stage_path,
+            demand_path=demand_path,
+            reports_dir=settings.reports_dir,
+            day_type=day_type,
+            tolerance_pct=tolerance_pct,
+        )
+    except (StageDemandComparisonError, OSError, ValueError) as exc:
+        console.print(
+            f"[red]No se pudieron comparar las fuentes:[/red] {exc}"
+        )
+        raise typer.Exit(code=2) from None
+
+    table = Table(
+        title=(
+            f"Etapas vs. demanda de referencia — {result.period} — "
+            f"{result.day_type}"
+        )
+    )
+    table.add_column("Modo")
+    table.add_column("Etapas", justify="right")
+    table.add_column("Referencia", justify="right")
+    table.add_column("Diferencia", justify="right")
+    table.add_column("Control", justify="center")
+    for row in result.by_mode:
+        table.add_row(
+            str(row["mode"]),
+            _format_number_es(row["stage_daily_average"]),
+            _format_number_es(row["reference_average"]),
+            f"{_format_number_es(row['difference_pct'], 2)}%",
+            "OK" if row["within_tolerance"] else "REVISAR",
+        )
+    table.add_section()
+    table.add_row(
+        "TOTAL",
+        _format_number_es(result.total_stage_daily_average),
+        _format_number_es(result.total_reference_average),
+        f"{_format_number_es(result.total_difference_pct, 2)}%",
+        "OK" if result.total_within_tolerance else "REVISAR",
+    )
+    console.print(table)
+    console.print(
+        "Días de etapas considerados: " + ", ".join(result.stage_dates)
+    )
+    console.print(
+        "Nota: se compara el promedio de los días descargados contra el "
+        "promedio oficial del tipo de día; no se espera igualdad exacta."
+    )
+    console.print(f"Reporte: {result.report_path}")
 
 
 if __name__ == "__main__":

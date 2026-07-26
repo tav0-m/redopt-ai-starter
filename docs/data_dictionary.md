@@ -99,3 +99,28 @@ identifica códigos como `SIN_SIMIT`; `UNMATCHED` conserva códigos concretos
 que no aparecen en ninguna referencia disponible. La ausencia en el feed
 vigente puede reflejar cambios de red y no demuestra que el paradero sea
 inválido.
+
+## stage_boardings_AAAA_MM.parquet
+
+| Campo | Uso |
+|---|---|
+| period | Período de referencia `AAAA-MM` |
+| service_date | Fecha real de las etapas agregadas |
+| day_type | `LABORAL`, `SABADO`, `DOMINGO` o `FESTIVO` |
+| mode | `BUS`, `ZP`, `METRO`, `TREN` o `METROTREN` |
+| operator_id | Identificador del operador en la fuente |
+| contract_id | Contrato informado por la fuente |
+| technical_service_code | Servicio y sentido operacional, sin homologar todavía a GTFS |
+| stop_id | Parada o estación de subida informada |
+| commune | Comuna de subida |
+| time_slot | Inicio del bloque de 30 minutos |
+| half_hour_index | Índice entero entre 0 y 47 |
+| operating_period | Período operacional definido por DTPM |
+| usable_for_route_assignment | Indica que servicio técnico y parada están presentes |
+| observed_stage_records | Cantidad de registros de etapas agrupados |
+| expanded_boardings | Suma de `fExpansionServicioPeriodoTS` |
+
+La granularidad es fecha–modo–servicio técnico–parada–media hora. El pipeline
+lee sólo las columnas necesarias y no persiste `id_etapa`,
+`correlativo_viajes` ni `correlativo_etapas`. La Tabla de Etapas se deriva de
+registros de pago y, al igual que la matriz agregada, no incorpora evasión.

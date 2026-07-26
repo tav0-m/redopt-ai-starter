@@ -11,6 +11,7 @@ from dotenv import load_dotenv
 class Settings:
     project_root: Path
     gtfs_url: str
+    stages_url: str
     data_dir: Path
     reports_dir: Path
 
@@ -36,6 +37,13 @@ class Settings:
             gtfs_url=os.getenv(
                 "DTPM_GTFS_URL",
                 "https://www.dtpm.cl/descargas/gtfs/GTFS_20260704.zip",
+            ),
+            stages_url=os.getenv(
+                "DTPM_STAGES_URL",
+                (
+                    "https://www.dtpm.cl/descargas/modelos_y_matrices/"
+                    "Etapas-2026-04.zip"
+                ),
             ),
             data_dir=root / os.getenv("REDOPT_DATA_DIR", "data"),
             reports_dir=root / os.getenv("REDOPT_REPORTS_DIR", "reports"),
