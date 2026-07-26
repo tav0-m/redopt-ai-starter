@@ -274,11 +274,16 @@ def process_demand(
         )
 
     try:
+        historical_gtfs_stops_paths = sorted(
+            (settings.raw_dir / "gtfs_history").glob("*/stops.txt"),
+            reverse=True,
+        )
         result = ingest_demand_workbook(
             source_path=input_path,
             gtfs_stops_path=gtfs_stops_path,
             processed_dir=settings.processed_dir,
             reports_dir=settings.reports_dir,
+            historical_gtfs_stops_paths=historical_gtfs_stops_paths,
         )
     except (DemandValidationError, OSError, ValueError) as exc:
         console.print(
@@ -290,12 +295,22 @@ def process_demand(
     console.print(f"Período: {result.period}")
     console.print(f"Filas: {result.rows}")
     console.print(
-        "Cobertura GTFS de filas BUS: "
+        "Cobertura GTFS de referencia en filas BUS: "
         f"{result.bus_row_coverage_pct:.2f}%"
     )
     console.print(
-        "Cobertura GTFS de demanda BUS: "
+        "Cobertura GTFS de referencia en demanda BUS: "
         f"{result.bus_demand_coverage_pct:.2f}%"
+    )
+    console.print(
+        "Cobertura GTFS vigente en demanda BUS: "
+        f"{result.bus_current_demand_coverage_pct:.2f}%"
+    )
+    console.print(
+        "Filas BUS históricas / no asignadas / sin coincidencia: "
+        f"{result.bus_historical_rows} / "
+        f"{result.bus_unassigned_rows} / "
+        f"{result.bus_unmatched_rows}"
     )
     console.print(f"Parquet: {result.output_path}")
     console.print(f"Reporte: {result.report_path}")
@@ -371,11 +386,23 @@ def demand_summary(
         _format_number_es(summary.peak_average_boardings),
     )
     kpis.add_row(
-        "Cobertura demanda BUS en GTFS utilizado",
+        "Cobertura demanda BUS en referencias GTFS",
         f"{_format_number_es(summary.bus_demand_coverage_pct, 2)}%",
     )
     kpis.add_row(
-        "Subidas BUS fuera del GTFS utilizado",
+        "Cobertura demanda BUS en GTFS vigente",
+        f"{_format_number_es(summary.bus_current_demand_coverage_pct, 2)}%",
+    )
+    kpis.add_row(
+        "Subidas BUS con referencia histórica",
+        _format_number_es(summary.historical_bus_average_boardings),
+    )
+    kpis.add_row(
+        "Subidas BUS no asignables",
+        _format_number_es(summary.unassigned_bus_average_boardings),
+    )
+    kpis.add_row(
+        "Subidas BUS sin coincidencia",
         _format_number_es(summary.unmatched_bus_average_boardings),
     )
     console.print(kpis)
@@ -414,19 +441,29 @@ def demand_summary(
         )
     console.print(stops)
 
-    if summary.unmatched_bus_stops:
+    if summary.bus_match_exceptions:
         unmatched = Table(
-            title="Códigos BUS no presentes en el GTFS utilizado"
+            title="Excepciones de homologación temporal BUS"
         )
-        unmatched.add_column("Código")
-        unmatched.add_column("Código interno")
+        unmatched.add_column("Estado", no_wrap=True)
+        unmatched.add_column("Referencia", no_wrap=True)
+        unmatched.add_column("Código", no_wrap=True)
         unmatched.add_column("Comuna")
         unmatched.add_column("Filas", justify="right")
-        unmatched.add_column("Subidas promedio", justify="right")
-        for row in summary.unmatched_bus_stops:
+        unmatched.add_column("Promedio", justify="right")
+        status_labels = {
+            "HISTORICAL": "Histórico",
+            "UNASSIGNED": "Sin asignar",
+            "UNMATCHED": "Sin match",
+        }
+        for row in summary.bus_match_exceptions:
             unmatched.add_row(
+                status_labels.get(
+                    str(row["gtfs_match_status"]),
+                    str(row["gtfs_match_status"]),
+                ),
+                str(row["gtfs_reference"] or "N/D"),
                 str(row["stop_id"]),
-                str(row["stop_internal_id"]),
                 str(row["commune"]),
                 str(row["rows"]),
                 _format_number_es(row["average_boardings"]),

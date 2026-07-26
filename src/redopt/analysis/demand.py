@@ -18,6 +18,9 @@ REQUIRED_COLUMNS = {
     "half_hour_index",
     "average_boardings",
     "matched_to_gtfs",
+    "matched_to_current_gtfs",
+    "gtfs_match_status",
+    "gtfs_reference",
 }
 
 
@@ -36,12 +39,19 @@ class DemandSummary:
     peak_average_boardings: float
     bus_row_coverage_pct: float
     bus_demand_coverage_pct: float
+    bus_current_row_coverage_pct: float
+    bus_current_demand_coverage_pct: float
+    historical_bus_rows: int
+    historical_bus_average_boardings: float
+    unassigned_bus_rows: int
+    unassigned_bus_average_boardings: float
     unmatched_bus_rows: int
     unmatched_bus_average_boardings: float
     by_mode: list[dict[str, object]]
     top_communes: list[dict[str, object]]
     top_bus_stops: list[dict[str, object]]
-    unmatched_bus_stops: list[dict[str, object]]
+    gtfs_status_breakdown: list[dict[str, object]]
+    bus_match_exceptions: list[dict[str, object]]
 
 
 def _normalize_category(value: str) -> str:
@@ -150,6 +160,9 @@ def build_demand_summary(
     bus = selected.loc[selected["mode"].eq("BUS")].copy()
     bus_boardings = float(bus["average_boardings"].sum())
     bus_matched = bus.loc[bus["matched_to_gtfs"].fillna(False)]
+    bus_current = bus.loc[
+        bus["matched_to_current_gtfs"].fillna(False)
+    ]
     bus_row_coverage_pct = (
         len(bus_matched) / len(bus) * 100 if len(bus) else 0.0
     )
@@ -160,9 +173,19 @@ def build_demand_summary(
         if bus_boardings
         else 0.0
     )
+    bus_current_row_coverage_pct = (
+        len(bus_current) / len(bus) * 100 if len(bus) else 0.0
+    )
+    bus_current_demand_coverage_pct = (
+        float(bus_current["average_boardings"].sum())
+        / bus_boardings
+        * 100
+        if bus_boardings
+        else 0.0
+    )
 
     real_bus_stops = bus.loc[
-        bus["stop_id"].fillna("").ne("SIN_SIMIT")
+        bus["gtfs_match_status"].ne("UNASSIGNED")
     ]
     top_bus_stops = (
         real_bus_stops.groupby(
@@ -182,12 +205,46 @@ def build_demand_summary(
         "average_boardings"
     ].round(4)
 
+    historical_bus = bus.loc[
+        bus["gtfs_match_status"].eq("HISTORICAL")
+    ]
+    unassigned_bus = bus.loc[
+        bus["gtfs_match_status"].eq("UNASSIGNED")
+    ]
     unmatched_bus = bus.loc[
-        ~bus["matched_to_gtfs"].fillna(False)
-    ].copy()
-    unmatched_bus_stops = (
-        unmatched_bus.groupby(
-            ["stop_id", "stop_internal_id", "commune"],
+        bus["gtfs_match_status"].eq("UNMATCHED")
+    ]
+    gtfs_status_breakdown = (
+        bus.groupby("gtfs_match_status", as_index=False, dropna=False)
+        .agg(
+            rows=("average_boardings", "size"),
+            average_boardings=("average_boardings", "sum"),
+        )
+        .sort_values(
+            ["average_boardings", "gtfs_match_status"],
+            ascending=[False, True],
+            kind="stable",
+        )
+    )
+    gtfs_status_breakdown["share_pct"] = (
+        gtfs_status_breakdown["average_boardings"]
+        / bus_boardings
+        * 100
+    ).round(4)
+    gtfs_status_breakdown["average_boardings"] = (
+        gtfs_status_breakdown["average_boardings"].round(4)
+    )
+
+    bus_match_exceptions = (
+        bus.loc[bus["gtfs_match_status"].ne("CURRENT")]
+        .groupby(
+            [
+                "gtfs_match_status",
+                "gtfs_reference",
+                "stop_id",
+                "stop_internal_id",
+                "commune",
+            ],
             as_index=False,
             dropna=False,
         )
@@ -196,12 +253,12 @@ def build_demand_summary(
             average_boardings=("average_boardings", "sum"),
         )
         .sort_values(
-            ["average_boardings", "stop_id"],
-            ascending=[False, True],
+            ["gtfs_match_status", "average_boardings", "stop_id"],
+            ascending=[True, False, True],
             kind="stable",
         )
     )
-    unmatched_bus_stops["average_boardings"] = unmatched_bus_stops[
+    bus_match_exceptions["average_boardings"] = bus_match_exceptions[
         "average_boardings"
     ].round(4)
 
@@ -224,6 +281,24 @@ def build_demand_summary(
         ),
         bus_row_coverage_pct=round(bus_row_coverage_pct, 4),
         bus_demand_coverage_pct=round(bus_demand_coverage_pct, 4),
+        bus_current_row_coverage_pct=round(
+            bus_current_row_coverage_pct,
+            4,
+        ),
+        bus_current_demand_coverage_pct=round(
+            bus_current_demand_coverage_pct,
+            4,
+        ),
+        historical_bus_rows=len(historical_bus),
+        historical_bus_average_boardings=round(
+            float(historical_bus["average_boardings"].sum()),
+            4,
+        ),
+        unassigned_bus_rows=len(unassigned_bus),
+        unassigned_bus_average_boardings=round(
+            float(unassigned_bus["average_boardings"].sum()),
+            4,
+        ),
         unmatched_bus_rows=len(unmatched_bus),
         unmatched_bus_average_boardings=round(
             float(unmatched_bus["average_boardings"].sum()),
@@ -232,7 +307,8 @@ def build_demand_summary(
         by_mode=_records(by_mode),
         top_communes=_records(top_communes),
         top_bus_stops=_records(top_bus_stops),
-        unmatched_bus_stops=_records(unmatched_bus_stops),
+        gtfs_status_breakdown=_records(gtfs_status_breakdown),
+        bus_match_exceptions=_records(bus_match_exceptions),
     )
     report_path.write_text(
         json.dumps(asdict(result), ensure_ascii=False, indent=2),

@@ -128,7 +128,8 @@ python -m redopt.cli process-demand --input "data/raw/demand/archivo.xlsx"
 
 El comando valida el contrato de columnas, categorías, bloques de 30 minutos,
 valores no negativos y claves duplicadas. Además, homologa los códigos de
-paraderos de buses con `stops.txt` y convierte el resultado a Parquet.
+paraderos de buses con `stops.txt`, incorpora automáticamente las referencias
+en `data/raw/gtfs_history/*/stops.txt` y convierte el resultado a Parquet.
 
 ## 8. Consultar KPIs de demanda
 
@@ -150,11 +151,11 @@ Cuando existan varios períodos:
 python -m redopt.cli demand-summary --period 2026-04
 ```
 
-La salida incluye demanda por modo, media hora punta, comunas, paraderos BUS,
-cobertura respecto del GTFS utilizado y códigos ausentes en ese feed. Esta
-ausencia no implica que el paradero sea inválido: al comparar períodos se debe
-usar un GTFS temporalmente compatible. Cada tipo de día se analiza por
-separado porque representa un día promedio diferente.
+La salida incluye demanda por modo, media hora punta, comunas, paraderos BUS y
+cobertura tanto del GTFS vigente como de las referencias históricas. La
+homologación clasifica cada fila BUS como `CURRENT`, `HISTORICAL`,
+`UNASSIGNED` o `UNMATCHED`; Metro y Tren usan `NOT_APPLICABLE`. Cada tipo de
+día se analiza por separado porque representa un día promedio diferente.
 
 ## 9. Actualizar la fuente GTFS
 

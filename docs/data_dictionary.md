@@ -86,11 +86,16 @@ El valor original se mantiene para trazabilidad.
 | time_slot | Inicio del bloque de 30 minutos |
 | half_hour_index | Índice entero entre 0 y 47 |
 | average_boardings | Promedio de subidas del tipo de día |
-| matched_to_gtfs | Para buses, indica coincidencia con `stops.stop_id` del GTFS utilizado |
+| matched_to_gtfs | Para buses, indica coincidencia con alguna referencia GTFS oficial |
+| matched_to_current_gtfs | Para buses, indica coincidencia específica con el GTFS vigente |
+| gtfs_match_status | `CURRENT`, `HISTORICAL`, `UNASSIGNED`, `UNMATCHED` o `NOT_APPLICABLE` |
+| gtfs_reference | `CURRENT` o identificador de la referencia histórica utilizada |
 
 La fuente corresponde a transacciones registradas por medios de pago y no
 incluye una estimación de evasión. Los días laborales se entregan como
 promedio; sábado y domingo corresponden a sus días representativos.
-La ausencia de un código en este GTFS no demuestra que el paradero sea
-inválido: puede reflejar cambios de red entre el período de demanda y la
-vigencia del feed.
+`CURRENT` tiene prioridad sobre cualquier referencia histórica. `UNASSIGNED`
+identifica códigos como `SIN_SIMIT`; `UNMATCHED` conserva códigos concretos
+que no aparecen en ninguna referencia disponible. La ausencia en el feed
+vigente puede reflejar cambios de red y no demuestra que el paradero sea
+inválido.

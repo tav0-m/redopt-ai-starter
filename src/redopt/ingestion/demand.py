@@ -46,6 +46,9 @@ OUTPUT_SCHEMA = pa.schema(
         ("half_hour_index", pa.int8()),
         ("average_boardings", pa.float64()),
         ("matched_to_gtfs", pa.bool_()),
+        ("matched_to_current_gtfs", pa.bool_()),
+        ("gtfs_match_status", pa.string()),
+        ("gtfs_reference", pa.string()),
     ]
 )
 
@@ -70,6 +73,13 @@ class DemandIngestionResult:
     bus_matched_rows: int
     bus_row_coverage_pct: float
     bus_demand_coverage_pct: float
+    bus_current_rows: int
+    bus_current_row_coverage_pct: float
+    bus_current_demand_coverage_pct: float
+    bus_historical_rows: int
+    bus_unassigned_rows: int
+    bus_unmatched_rows: int
+    historical_gtfs_references: list[str]
     parquet_size_mb: float
 
 
@@ -143,11 +153,55 @@ def _select_data_sheet(sheet_names: list[str]) -> tuple[str, str]:
     return candidates[0]
 
 
+def _read_gtfs_stop_ids(path: Path) -> set[str]:
+    stops = read_gtfs_csv(path)
+    return {
+        str(value).strip().casefold()
+        for value in stops["stop_id"].dropna()
+        if str(value).strip()
+    }
+
+
+def _historical_stop_references(
+    paths: list[Path],
+) -> dict[str, str]:
+    references: dict[str, str] = {}
+    for path in sorted(
+        paths,
+        key=lambda candidate: candidate.parent.name,
+        reverse=True,
+    ):
+        reference_name = path.parent.name
+        for stop_id in _read_gtfs_stop_ids(path):
+            references.setdefault(stop_id, reference_name)
+    return references
+
+
+def _resolve_gtfs_match(
+    mode: str,
+    stop_id: str | None,
+    current_stop_ids: set[str],
+    historical_references: dict[str, str],
+) -> tuple[bool, bool, str, str | None]:
+    if mode != "BUS":
+        return False, False, "NOT_APPLICABLE", None
+    normalized_stop_id = stop_id.casefold() if stop_id else None
+    if normalized_stop_id is None or normalized_stop_id.startswith("sin_"):
+        return False, False, "UNASSIGNED", None
+    if normalized_stop_id in current_stop_ids:
+        return True, True, "CURRENT", "CURRENT"
+    historical_reference = historical_references.get(normalized_stop_id)
+    if historical_reference is not None:
+        return True, False, "HISTORICAL", historical_reference
+    return False, False, "UNMATCHED", None
+
+
 def _iter_chunks(
     rows: Iterator[tuple[object, ...]],
     headers: list[str],
     period: str,
-    gtfs_stop_ids: set[str],
+    current_gtfs_stop_ids: set[str],
+    historical_gtfs_references: dict[str, str],
     chunk_size: int,
     counters: Counter[str],
     unique_keys: set[int],
@@ -192,11 +246,16 @@ def _iter_chunks(
         stop_internal_id = _clean_text(record["Paradero"])
         stop_id = _clean_text(record["Paradero Usuario"])
         commune = _clean_text(record["Comuna"])
-        normalized_stop_id = stop_id.casefold() if stop_id else None
-        matched_to_gtfs = bool(
-            mode == "BUS"
-            and normalized_stop_id
-            and normalized_stop_id in gtfs_stop_ids
+        (
+            matched_to_gtfs,
+            matched_to_current_gtfs,
+            gtfs_match_status,
+            gtfs_reference,
+        ) = _resolve_gtfs_match(
+            mode,
+            stop_id,
+            current_gtfs_stop_ids,
+            historical_gtfs_references,
         )
 
         natural_key = "\x1f".join(
@@ -231,9 +290,18 @@ def _iter_chunks(
             counters["bus_boardings_micros"] += round(
                 average_boardings * 1_000_000
             )
+            counters[f"bus_status_rows::{gtfs_match_status}"] += 1
+            counters[
+                f"bus_status_boardings_micros::{gtfs_match_status}"
+            ] += round(average_boardings * 1_000_000)
             if matched_to_gtfs:
                 counters["bus_matched_rows"] += 1
                 counters["bus_matched_boardings_micros"] += round(
+                    average_boardings * 1_000_000
+                )
+            if matched_to_current_gtfs:
+                counters["bus_current_rows"] += 1
+                counters["bus_current_boardings_micros"] += round(
                     average_boardings * 1_000_000
                 )
 
@@ -249,6 +317,9 @@ def _iter_chunks(
                 "half_hour_index": half_hour_index,
                 "average_boardings": average_boardings,
                 "matched_to_gtfs": matched_to_gtfs,
+                "matched_to_current_gtfs": matched_to_current_gtfs,
+                "gtfs_match_status": gtfs_match_status,
+                "gtfs_reference": gtfs_reference,
             }
         )
         if len(chunk) >= chunk_size:
@@ -265,6 +336,7 @@ def ingest_demand_workbook(
     processed_dir: Path,
     reports_dir: Path,
     *,
+    historical_gtfs_stops_paths: list[Path] | None = None,
     chunk_size: int = 50_000,
 ) -> DemandIngestionResult:
     """Valida y convierte la matriz oficial de subidas a Parquet."""
@@ -275,12 +347,14 @@ def ingest_demand_workbook(
     if not gtfs_stops_path.exists():
         raise FileNotFoundError(gtfs_stops_path)
 
-    gtfs_stops = read_gtfs_csv(gtfs_stops_path)
-    gtfs_stop_ids = {
-        str(value).strip().casefold()
-        for value in gtfs_stops["stop_id"].dropna()
-        if str(value).strip()
-    }
+    current_gtfs_stop_ids = _read_gtfs_stop_ids(gtfs_stops_path)
+    historical_paths = historical_gtfs_stops_paths or []
+    missing_historical_paths = [
+        path for path in historical_paths if not path.exists()
+    ]
+    if missing_historical_paths:
+        raise FileNotFoundError(missing_historical_paths[0])
+    historical_references = _historical_stop_references(historical_paths)
 
     workbook = load_workbook(
         source_path,
@@ -323,7 +397,8 @@ def ingest_demand_workbook(
             rows,
             headers,
             period,
-            gtfs_stop_ids,
+            current_gtfs_stop_ids,
+            historical_references,
             chunk_size,
             counters,
             unique_keys,
@@ -357,6 +432,9 @@ def ingest_demand_workbook(
     bus_matched_boardings = (
         counters["bus_matched_boardings_micros"] / 1_000_000
     )
+    bus_current_boardings = (
+        counters["bus_current_boardings_micros"] / 1_000_000
+    )
     bus_row_coverage = (
         counters["bus_matched_rows"] / counters["bus_rows"] * 100
         if counters["bus_rows"]
@@ -364,6 +442,16 @@ def ingest_demand_workbook(
     )
     bus_demand_coverage = (
         bus_matched_boardings / bus_boardings * 100
+        if bus_boardings
+        else 0.0
+    )
+    bus_current_row_coverage = (
+        counters["bus_current_rows"] / counters["bus_rows"] * 100
+        if counters["bus_rows"]
+        else 0.0
+    )
+    bus_current_demand_coverage = (
+        bus_current_boardings / bus_boardings * 100
         if bus_boardings
         else 0.0
     )
@@ -383,6 +471,22 @@ def ingest_demand_workbook(
         bus_matched_rows=counters["bus_matched_rows"],
         bus_row_coverage_pct=round(bus_row_coverage, 4),
         bus_demand_coverage_pct=round(bus_demand_coverage, 4),
+        bus_current_rows=counters["bus_current_rows"],
+        bus_current_row_coverage_pct=round(
+            bus_current_row_coverage,
+            4,
+        ),
+        bus_current_demand_coverage_pct=round(
+            bus_current_demand_coverage,
+            4,
+        ),
+        bus_historical_rows=counters["bus_status_rows::HISTORICAL"],
+        bus_unassigned_rows=counters["bus_status_rows::UNASSIGNED"],
+        bus_unmatched_rows=counters["bus_status_rows::UNMATCHED"],
+        historical_gtfs_references=sorted(
+            {path.parent.name for path in historical_paths},
+            reverse=True,
+        ),
         parquet_size_mb=round(output_path.stat().st_size / 1_048_576, 4),
     )
     report = {
@@ -397,6 +501,17 @@ def ingest_demand_workbook(
             key.removeprefix("mode::"): value
             for key, value in counters.items()
             if key.startswith("mode::")
+        },
+        "bus_match_status_rows": {
+            key.removeprefix("bus_status_rows::"): value
+            for key, value in counters.items()
+            if key.startswith("bus_status_rows::")
+        },
+        "gtfs_sources": {
+            "current": str(gtfs_stops_path.resolve()),
+            "historical": [
+                str(path.resolve()) for path in historical_paths
+            ],
         },
     }
     report_path.write_text(
