@@ -111,7 +111,26 @@ especifica un destino, el nombre del HTML también lo identifica.
 
 El mapa se guarda en `reports/maps/`.
 
-## 6. Actualizar la fuente GTFS
+## 7. Procesar demanda por parada y media hora
+
+Descarga la matriz oficial de `Subidas por Paradero y Estación` en
+`data/raw/demand/` y ejecuta:
+
+```powershell
+python -m redopt.cli process-demand
+```
+
+Si existe más de un libro de demanda, indica la ruta:
+
+```powershell
+python -m redopt.cli process-demand --input "data/raw/demand/archivo.xlsx"
+```
+
+El comando valida el contrato de columnas, categorías, bloques de 30 minutos,
+valores no negativos y claves duplicadas. Además, homologa los códigos de
+paraderos de buses con `stops.txt` y convierte el resultado a Parquet.
+
+## 8. Actualizar la fuente GTFS
 
 La URL se configura en `.env`:
 
@@ -125,7 +144,7 @@ Cuando DTPM publique una versión nueva, cambia esa URL y ejecuta:
 python run_pipeline.py --force-download
 ```
 
-## 7. Resultados generados
+## 9. Resultados generados
 
 ```text
 data/raw/gtfs/
@@ -133,11 +152,13 @@ data/processed/route_catalog.csv
 data/processed/route_direction_destinations.csv
 data/processed/trip_stop_sequence.parquet  # o .csv.gz como respaldo
 data/processed/route_summary.csv
+data/processed/demand_boardings_AAAA_MM.parquet
 reports/data_quality_report.json
+reports/demand_quality_report.json
 reports/maps/*.html
 ```
 
-## 8. Criterios de éxito
+## 10. Criterios de éxito
 
 - Cero errores críticos en la validación.
 - Catálogo de recorridos generado.
@@ -145,6 +166,8 @@ reports/maps/*.html
 - Al menos un mapa interactivo generado.
 - Resultados reproducibles desde cero.
 
-## 9. Próximo Sprint
+## 11. Próximo Sprint
 
-Sprint 2 incorporará la matriz real de subidas por parada y estación de abril de 2026, homologación de paraderos y análisis de demanda en bloques de 30 minutos.
+Sprint 2 incorpora la matriz real de subidas por parada y estación de abril
+de 2026, homologación de paraderos y análisis de demanda en bloques de 30
+minutos.

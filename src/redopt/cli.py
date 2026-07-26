@@ -8,6 +8,10 @@ from rich.console import Console
 from rich.table import Table
 
 from redopt.config import Settings
+from redopt.ingestion.demand import (
+    DemandValidationError,
+    ingest_demand_workbook,
+)
 from redopt.visualization.maps import create_route_map
 
 app = typer.Typer(help="Herramientas de RedOpt AI.")
@@ -218,6 +222,73 @@ def map_route(
         console.print(f"[red]No se pudo crear el mapa:[/red] {exc}")
         raise typer.Exit(code=2) from None
     console.print(f"[green]Mapa creado:[/green] {output}")
+
+
+@app.command("process-demand")
+def process_demand(
+    input_path: Path | None = typer.Option(
+        None,
+        "--input",
+        help=(
+            "Archivo oficial Subidas_Paradero_Estacion_AAAA.MM.xlsx. "
+            "Si se omite, se busca en data/raw/demand."
+        ),
+    ),
+) -> None:
+    settings = _settings()
+    if input_path is None:
+        demand_dir = settings.raw_dir / "demand"
+        candidates = sorted(demand_dir.glob("*.xlsx"))
+        if not candidates:
+            raise typer.BadParameter(
+                "No hay archivos XLSX en data/raw/demand. "
+                "Descarga primero la matriz oficial de subidas."
+            )
+        if len(candidates) > 1:
+            candidate_text = ", ".join(path.name for path in candidates)
+            raise typer.BadParameter(
+                "Hay más de un XLSX de demanda. Indica --input. "
+                f"Disponibles: {candidate_text}"
+            )
+        input_path = candidates[0]
+
+    if not input_path.exists():
+        raise typer.BadParameter(
+            f"No existe el archivo de demanda: {input_path}"
+        )
+    gtfs_stops_path = settings.raw_dir / "gtfs" / "stops.txt"
+    if not gtfs_stops_path.exists():
+        raise typer.BadParameter(
+            "No existe data/raw/gtfs/stops.txt. "
+            "Ejecuta primero: python run_pipeline.py"
+        )
+
+    try:
+        result = ingest_demand_workbook(
+            source_path=input_path,
+            gtfs_stops_path=gtfs_stops_path,
+            processed_dir=settings.processed_dir,
+            reports_dir=settings.reports_dir,
+        )
+    except (DemandValidationError, OSError, ValueError) as exc:
+        console.print(
+            f"[red]No se pudo procesar la demanda:[/red] {exc}"
+        )
+        raise typer.Exit(code=2) from None
+
+    console.print("[green]Demanda procesada correctamente.[/green]")
+    console.print(f"Período: {result.period}")
+    console.print(f"Filas: {result.rows}")
+    console.print(
+        "Cobertura GTFS de filas BUS: "
+        f"{result.bus_row_coverage_pct:.2f}%"
+    )
+    console.print(
+        "Cobertura GTFS de demanda BUS: "
+        f"{result.bus_demand_coverage_pct:.2f}%"
+    )
+    console.print(f"Parquet: {result.output_path}")
+    console.print(f"Reporte: {result.report_path}")
 
 
 if __name__ == "__main__":

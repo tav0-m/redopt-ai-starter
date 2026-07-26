@@ -80,3 +80,10 @@ def test_map_route_exposes_destination_option() -> None:
 
     assert result.exit_code == 0
     assert "--destination" in result.stdout
+
+
+def test_process_demand_is_registered() -> None:
+    result = runner.invoke(app, ["process-demand", "--help"])
+
+    assert result.exit_code == 0
+    assert "--input" in result.stdout

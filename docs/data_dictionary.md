@@ -72,3 +72,22 @@ disponible, se aproxima mediante la secuencia de coordenadas de las paradas.
 
 La normalización conserva los acentos y elimina prefijos espurios como `©`.
 El valor original se mantiene para trazabilidad.
+
+## demand_boardings_AAAA_MM.parquet
+
+| Campo | Uso |
+|---|---|
+| period | Período de referencia en formato `AAAA-MM` |
+| day_type | `LABORAL`, `SABADO`, `DOMINGO` o `FESTIVO` |
+| mode | `BUS`, `METRO` o `TREN` |
+| stop_internal_id | Código interno del paradero o estación en DTPM |
+| stop_id | Código público del paradero o nombre/código de estación |
+| commune | Comuna asignada por la fuente |
+| time_slot | Inicio del bloque de 30 minutos |
+| half_hour_index | Índice entero entre 0 y 47 |
+| average_boardings | Promedio de subidas del tipo de día |
+| matched_to_gtfs | Para buses, indica coincidencia con `stops.stop_id` |
+
+La fuente corresponde a transacciones registradas por medios de pago y no
+incluye una estimación de evasión. Los días laborales se entregan como
+promedio; sábado y domingo corresponden a sus días representativos.
