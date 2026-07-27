@@ -147,3 +147,24 @@ def test_route_demand_is_registered() -> None:
     assert "--direction" in result.stdout
     assert "--day-type" in result.stdout
     assert "--crosswalk-date" in result.stdout
+
+
+def test_process_operational_supply_is_registered() -> None:
+    result = runner.invoke(
+        app,
+        ["process-operational-supply", "--help"],
+    )
+
+    assert result.exit_code == 0
+    assert "--reference-date" in result.stdout
+    assert "--input" in result.stdout
+
+
+def test_route_supply_demand_is_registered() -> None:
+    result = runner.invoke(app, ["route-supply-demand", "--help"])
+
+    assert result.exit_code == 0
+    assert "--route" in result.stdout
+    assert "--direction" in result.stdout
+    assert "--day-type" in result.stdout
+    assert "--reference-date" in result.stdout

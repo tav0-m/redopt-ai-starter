@@ -13,6 +13,10 @@ from redopt.analysis.route_demand import (
     RouteDemandError,
     build_route_demand_summary,
 )
+from redopt.analysis.supply_demand import (
+    SupplyDemandError,
+    build_supply_demand_summary,
+)
 from redopt.analysis.stage_demand import (
     StageDemandComparisonError,
     compare_stage_to_reference_demand,
@@ -35,6 +39,10 @@ from redopt.processing.service_crosswalk import (
     ServiceCrosswalkError,
     build_stage_service_crosswalk,
 )
+from redopt.processing.operations_supply import (
+    OperationalSupplyError,
+    build_operational_supply,
+)
 from redopt.visualization.maps import create_route_map
 
 app = typer.Typer(help="Herramientas de RedOpt AI.")
@@ -48,6 +56,15 @@ def _format_number_es(value: object, decimals: int = 1) -> str:
         .replace(".", ",")
         .replace("\N{NULL}", ".")
     )
+
+
+def _format_optional_number_es(
+    value: object | None,
+    decimals: int = 1,
+) -> str:
+    if value is None or pd.isna(value):
+        return "N/D"
+    return _format_number_es(value, decimals)
 
 
 def _settings() -> Settings:
@@ -851,9 +868,119 @@ def download_operations(
     )
     console.print(f"Archivo: {result.output_path}")
     console.print(
-        "Siguiente paso: python -m redopt.cli build-service-crosswalk "
-        "--reference-date AAAA-MM-DD"
+        "Siguiente paso: python -m redopt.cli "
+        "process-operational-supply --reference-date AAAA-MM-DD"
     )
+
+
+@app.command("process-operational-supply")
+def process_operational_supply(
+    reference_date: str = typer.Option(
+        ...,
+        "--reference-date",
+        help="Fecha operacional de referencia en formato AAAA-MM-DD.",
+    ),
+    input_path: Path | None = typer.Option(
+        None,
+        "--input",
+        help=(
+            "Consolidado oficial de Parámetros de Operación. "
+            "Si se omite, se busca en data/raw/operations."
+        ),
+    ),
+) -> None:
+    settings = _settings()
+    try:
+        selected_date = date.fromisoformat(reference_date.strip())
+    except ValueError:
+        raise typer.BadParameter(
+            "--reference-date debe usar el formato AAAA-MM-DD."
+        ) from None
+
+    if input_path is None:
+        candidates = sorted(
+            (settings.raw_dir / "operations").glob("*.xlsx")
+        )
+        if not candidates:
+            raise typer.BadParameter(
+                "No hay libros XLSX en data/raw/operations."
+            )
+        if len(candidates) > 1:
+            available = ", ".join(path.name for path in candidates)
+            raise typer.BadParameter(
+                "Hay más de un libro operacional. Indica --input. "
+                f"Disponibles: {available}"
+            )
+        input_path = candidates[0]
+
+    try:
+        result = build_operational_supply(
+            operations_path=input_path,
+            route_catalog_path=(
+                settings.processed_dir / "route_catalog.csv"
+            ),
+            processed_dir=settings.processed_dir,
+            reports_dir=settings.reports_dir,
+            reference_date=selected_date,
+        )
+    except (OperationalSupplyError, OSError, ValueError) as exc:
+        console.print(
+            f"[red]No se pudo procesar la oferta operacional:[/red] {exc}"
+        )
+        raise typer.Exit(code=2) from None
+
+    summary = Table(
+        title=f"Oferta operacional — {result.reference_date}"
+    )
+    summary.add_column("Métrica")
+    summary.add_column("Valor", justify="right")
+    summary.add_row("Snapshot", result.snapshot_sheet)
+    summary.add_row(
+        "Vigencia inferida",
+        f"{result.snapshot_valid_from} a {result.snapshot_valid_to}",
+    )
+    summary.add_row("Filas totales", f"{result.output_rows:,}")
+    summary.add_row("Filas con servicio", f"{result.active_rows:,}")
+    summary.add_row("Recorridos", f"{result.unique_routes:,}")
+    summary.add_row(
+        "Recorrido-sentido",
+        f"{result.unique_route_directions:,}",
+    )
+    summary.add_row(
+        "Conciliaciones frecuencia-salidas fuera de tolerancia",
+        f"{result.departure_balance_mismatches:,}",
+    )
+    summary.add_row(
+        "Cobertura recorridos GTFS vigente",
+        f"{_format_number_es(result.active_gtfs_route_coverage_pct, 2)}%",
+    )
+    summary.add_row(
+        "Cobertura sentidos GTFS vigente",
+        _format_number_es(
+            result.active_gtfs_direction_coverage_pct,
+            2,
+        )
+        + "%",
+    )
+    console.print(summary)
+    day_types = Table(title="Oferta diaria programada por tipo de día")
+    day_types.add_column("Tipo de día")
+    day_types.add_column("Salidas", justify="right")
+    day_types.add_column("Plazas", justify="right")
+    day_types.add_column("Km-vehículo", justify="right")
+    for row in result.by_day_type:
+        day_types.add_row(
+            str(row["day_type"]),
+            _format_number_es(row["scheduled_departures"], 0),
+            _format_number_es(
+                row["scheduled_capacity_places"],
+                0,
+            ),
+            _format_number_es(row["scheduled_vehicle_km"], 1),
+        )
+    console.print(day_types)
+    console.print(f"Parquet: {result.output_path}")
+    console.print(f"Reporte: {result.report_path}")
 
 
 @app.command("route-demand")
@@ -968,6 +1095,166 @@ def route_demand(
         console.print(stops)
     console.print(
         "Fechas consideradas: " + ", ".join(result.service_dates)
+    )
+    console.print(f"Reporte: {result.report_path}")
+
+
+@app.command("route-supply-demand")
+def route_supply_demand(
+    route: str = typer.Option(
+        ...,
+        "--route",
+        help="Código comercial del recorrido, por ejemplo B03.",
+    ),
+    direction: int | None = typer.Option(
+        None,
+        "--direction",
+        min=0,
+        max=1,
+        help="Sentido GTFS 0 o 1.",
+    ),
+    day_type: str = typer.Option(
+        "LABORAL",
+        "--day-type",
+        help="LABORAL, SABADO o DOMINGO.",
+    ),
+    period: str = typer.Option(
+        "2026-04",
+        "--period",
+        help="Período AAAA-MM del Parquet de etapas.",
+    ),
+    reference_date: str = typer.Option(
+        "2026-04-13",
+        "--reference-date",
+        help="Fecha AAAA-MM-DD de oferta y homologación operacional.",
+    ),
+) -> None:
+    settings = _settings()
+    period_token = period.strip().replace("-", "_")
+    try:
+        selected_reference_date = date.fromisoformat(
+            reference_date.strip()
+        )
+    except ValueError:
+        raise typer.BadParameter(
+            "--reference-date debe usar el formato AAAA-MM-DD."
+        ) from None
+    date_token = selected_reference_date.isoformat().replace("-", "_")
+    try:
+        result = build_supply_demand_summary(
+            stage_path=(
+                settings.processed_dir
+                / f"stage_boardings_{period_token}.parquet"
+            ),
+            crosswalk_path=(
+                settings.processed_dir
+                / f"stage_service_crosswalk_{date_token}.parquet"
+            ),
+            supply_path=(
+                settings.processed_dir
+                / f"operational_supply_{date_token}.parquet"
+            ),
+            route_catalog_path=(
+                settings.processed_dir / "route_catalog.csv"
+            ),
+            reports_dir=settings.reports_dir,
+            route_query=route,
+            day_type=day_type,
+            direction_id=direction,
+        )
+    except (SupplyDemandError, OSError, ValueError) as exc:
+        console.print(
+            f"[red]No se pudo cruzar oferta y demanda:[/red] {exc}"
+        )
+        raise typer.Exit(code=2) from None
+
+    overview = Table(
+        title=(
+            f"Oferta–demanda {result.route_id} — {result.day_type} — "
+            f"{result.period}"
+        )
+    )
+    overview.add_column("Sentido")
+    overview.add_column("Destino")
+    overview.add_column("Subidas/día", justify="right")
+    overview.add_column("Salidas", justify="right")
+    overview.add_column("Subidas/salida", justify="right")
+    overview.add_column("Índice A/C", justify="right")
+    overview.add_column("Subidas/km", justify="right")
+    for row in result.directions:
+        intensity = row["boarding_capacity_intensity_pct"]
+        overview.add_row(
+            str(row["direction_id"]),
+            str(row["destination"]),
+            _format_number_es(row["average_boardings"]),
+            _format_number_es(row["scheduled_departures"]),
+            _format_optional_number_es(
+                row["boardings_per_departure"],
+                2,
+            ),
+            (
+                "N/D"
+                if intensity is None
+                else f"{_format_number_es(intensity, 2)}%"
+            ),
+            _format_optional_number_es(
+                row["boardings_per_vehicle_km"],
+                2,
+            ),
+        )
+    console.print(overview)
+
+    for direction_row in result.directions:
+        periods = Table(
+            title=(
+                f"Detalle por período — sentido "
+                f"{direction_row['direction_id']} — "
+                f"{direction_row['destination']}"
+            )
+        )
+        periods.add_column("Período")
+        periods.add_column("Horario")
+        periods.add_column("Subidas", justify="right")
+        periods.add_column("Salidas", justify="right")
+        periods.add_column("Subidas/salida", justify="right")
+        periods.add_column("Índice A/C", justify="right")
+        for row in direction_row["periods"]:
+            intensity = row["boarding_capacity_intensity_pct"]
+            periods.add_row(
+                str(row["period_code"]),
+                str(row["time_range"]),
+                _format_number_es(row["average_boardings"]),
+                _format_number_es(row["scheduled_departures"]),
+                _format_optional_number_es(
+                    row["boardings_per_departure"],
+                    2,
+                ),
+                (
+                    "N/D"
+                    if intensity is None
+                    else f"{_format_number_es(intensity, 2)}%"
+                ),
+            )
+        console.print(periods)
+
+    console.print(
+        "[yellow]Índice A/C = abordajes promedio / plazas despachadas. "
+        "No representa ocupación ni carga máxima del bus, porque un asiento "
+        "puede ser usado por varios pasajeros durante el recorrido.[/yellow]"
+    )
+    if result.demand_without_scheduled_departures > 0:
+        console.print(
+            "[red]Control:[/red] hay "
+            + _format_number_es(
+                result.demand_without_scheduled_departures
+            )
+            + " abordajes promedio en períodos sin salidas programadas."
+        )
+    console.print(
+        "Fechas de demanda: " + ", ".join(result.service_dates)
+    )
+    console.print(
+        f"Fecha de oferta programada: {result.reference_date}"
     )
     console.print(f"Reporte: {result.report_path}")
 

@@ -19,6 +19,8 @@ Al completar el pipeline tendrás:
 - Control cruzado entre dos fuentes oficiales de demanda.
 - Homologación temporal de servicios técnicos a recorrido-sentido GTFS.
 - KPIs de demanda por recorrido, sentido, paradero y media hora.
+- Oferta programada histórica por recorrido, sentido y período operacional.
+- KPIs auditables de abordajes por salida, plaza despachada y kilómetro.
 
 ## 1. Requisitos
 
@@ -241,7 +243,41 @@ La salida entrega destino, subidas diarias promedio, media hora punta y los
 paraderos con mayor demanda. Los promedios se calculan sobre las fechas
 disponibles del tipo de día seleccionado.
 
-## 13. Actualizar la fuente GTFS
+## 13. Procesar oferta y cruzarla con demanda
+
+Normaliza frecuencia, capacidad, salidas y distancia del snapshot operacional
+vigente para la fecha analizada:
+
+```powershell
+python -m redopt.cli process-operational-supply --reference-date 2026-04-13
+```
+
+El comando valida claves, valores no negativos y la identidad:
+
+```text
+salidas programadas = frecuencia por hora × duración del período
+```
+
+Luego consulta los KPIs conjuntos para un recorrido:
+
+```powershell
+python -m redopt.cli route-supply-demand --route B03 --day-type LABORAL --reference-date 2026-04-13
+```
+
+Para restringir la consulta a un sentido:
+
+```powershell
+python -m redopt.cli route-supply-demand --route B03 --direction 0 --day-type LABORAL --reference-date 2026-04-13
+```
+
+La salida entrega abordajes diarios promedio, salidas, abordajes por salida,
+plazas despachadas y abordajes por kilómetro-vehículo, tanto totales como por
+período operacional. El índice abordajes/capacidad es una medida de intensidad
+de uso de la oferta: **no es ocupación ni carga máxima**, porque una misma plaza
+puede ser utilizada por varios pasajeros durante el recorrido. Para estimar
+ocupación se requieren bajadas o perfiles de carga por tramo.
+
+## 14. Actualizar la fuente GTFS
 
 La URL se configura en `.env`:
 
@@ -255,7 +291,7 @@ Cuando DTPM publique una versión nueva, cambia esa URL y ejecuta:
 python run_pipeline.py --force-download
 ```
 
-## 14. Resultados generados
+## 15. Resultados generados
 
 ```text
 data/raw/gtfs/
@@ -266,6 +302,7 @@ data/processed/route_summary.csv
 data/processed/demand_boardings_AAAA_MM.parquet
 data/processed/stage_boardings_AAAA_MM.parquet
 data/processed/stage_service_crosswalk_AAAA_MM_DD.parquet
+data/processed/operational_supply_AAAA_MM_DD.parquet
 reports/data_quality_report.json
 reports/demand_quality_report.json
 reports/demand_summary_AAAA_MM_tipo_dia.json
@@ -275,10 +312,12 @@ reports/stage_demand_comparison_AAAA_MM_tipo_dia.json
 reports/operations_download_manifest.json
 reports/stage_service_crosswalk_AAAA_MM_DD.json
 reports/route_demand_AAAA_MM_recorrido_tipo_dia.json
+reports/operational_supply_AAAA_MM_DD.json
+reports/route_supply_demand_AAAA_MM_recorrido_tipo_dia.json
 reports/maps/*.html
 ```
 
-## 15. Criterios de éxito
+## 16. Criterios de éxito
 
 - Cero errores críticos en la validación.
 - Catálogo de recorridos generado.
@@ -288,11 +327,14 @@ reports/maps/*.html
 - Comparación entre fuentes dentro de la tolerancia definida.
 - Cobertura de demanda superior al 98 % en la homologación operacional.
 - Demanda consultable por recorrido y sentido.
+- Cero diferencias materiales entre frecuencia × duración y salidas oficiales.
+- Oferta y demanda comparables por recorrido, sentido y período.
 - Resultados reproducibles desde cero.
 
-## 16. Siguiente etapa
+## 17. Siguiente etapa
 
-Integrar frecuencias y capacidades del Programa de Operación para calcular
-carga estimada, demanda por salida, brecha demanda-oferta y recorridos
-candidatos a ajustes de frecuencia. Estos indicadores serán la base auditable
-antes de entrenar modelos predictivos u optimizadores.
+Construir una tabla de KPIs para toda la red y priorizar candidatos a revisión
+operacional. Después se incorporarán variables temporales, calendario y
+eventos para predecir demanda fuera de muestra. La optimización de frecuencias
+se abordará sólo después de validar esas predicciones y de definir restricciones
+operacionales, costos y niveles de servicio.

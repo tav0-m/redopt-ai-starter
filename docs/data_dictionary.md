@@ -152,3 +152,53 @@ registros de pago y, al igual que la matriz agregada, no incorpora evasión.
 La jerarquía prioriza el snapshot histórico de Parámetros, luego la extensión
 exacta del diccionario operacional y finalmente el Código TS base oficial.
 Nunca se unen servicios por distancia textual.
+
+## operational_supply_AAAA_MM_DD.parquet
+
+| Campo | Uso |
+|---|---|
+| reference_date | Fecha usada para seleccionar la oferta histórica |
+| snapshot_sheet | Hoja de frecuencia que identifica el snapshot |
+| snapshot_valid_from / snapshot_valid_to | Vigencia temporal inferida |
+| business_unit | Unidad de negocio oficial |
+| ts_code | Código técnico del Programa de Operación |
+| route_id | Código de usuario o recorrido comercial |
+| direction_code / direction_id | Sentido oficial `I/R` y equivalente GTFS `0/1` |
+| service_type | Variante operacional informada por la fuente |
+| day_type | `LABORAL`, `SABADO` o `DOMINGO` |
+| period_code / period_order | Código y orden del período operacional |
+| start_time / end_time | Límites horarios inclusivos publicados |
+| start_minute / end_minute_exclusive | Límites numéricos usados en los cruces |
+| duration_hours | Duración exacta del período |
+| scheduled_frequency_buses_per_hour | Frecuencia oficial en buses por hora |
+| scheduled_capacity_places_per_hour | Capacidad oficial en plazas por hora |
+| scheduled_departures | Salidas oficiales del período |
+| average_distance_km | Distancia promedio oficial del servicio |
+| capacity_places_per_period | Plazas/hora multiplicadas por la duración |
+| estimated_bus_capacity_places | Cociente capacidad/hora sobre frecuencia/hora |
+| scheduled_vehicle_km | Salidas multiplicadas por distancia promedio |
+| departure_balance_error | Diferencia entre salidas y frecuencia × duración |
+| active_service | Indica oferta positiva en el período |
+| matched_to_current_gtfs | Recorrido presente en el GTFS vigente |
+| direction_in_current_gtfs | Recorrido-sentido presente en el GTFS vigente |
+
+La granularidad es fecha de referencia–servicio técnico–sentido–tipo de
+día–período operacional. Los campos derivados preservan las variables fuente,
+por lo que cada cálculo puede reconstruirse y auditarse.
+
+## route_supply_demand_AAAA_MM_recorrido_tipo_dia.json
+
+El reporte cruza los abordajes expandidos promedio con la oferta programada del
+mismo recorrido, sentido, tipo de día y período. Incluye:
+
+| Indicador | Definición |
+|---|---|
+| average_boardings | Abordajes expandidos divididos por los días observados |
+| boardings_per_departure | Abordajes promedio / salidas programadas |
+| boarding_capacity_intensity_pct | Abordajes promedio / plazas despachadas × 100 |
+| boardings_per_vehicle_km | Abordajes promedio / kilómetros-vehículo programados |
+| demand_without_scheduled_departures | Abordajes en períodos cuya oferta es cero |
+
+`boarding_capacity_intensity_pct` no debe denominarse ocupación. Los abordajes
+son transacciones acumuladas a lo largo del recorrido y no pasajeros
+simultáneamente dentro del vehículo.
