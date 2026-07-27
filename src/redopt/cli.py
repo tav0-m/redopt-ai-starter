@@ -9,6 +9,11 @@ from rich.console import Console
 from rich.table import Table
 
 from redopt.analysis.demand import DemandSummaryError, build_demand_summary
+from redopt.analysis.network_kpis import (
+    NetworkKpiError,
+    build_network_kpis,
+    rank_network_kpis,
+)
 from redopt.analysis.route_demand import (
     RouteDemandError,
     build_route_demand_summary,
@@ -1255,6 +1260,311 @@ def route_supply_demand(
     )
     console.print(
         f"Fecha de oferta programada: {result.reference_date}"
+    )
+    console.print(f"Reporte: {result.report_path}")
+
+
+@app.command("build-network-kpis")
+def build_network_kpis_command(
+    day_type: str = typer.Option(
+        "LABORAL",
+        "--day-type",
+        help="LABORAL, SABADO o DOMINGO.",
+    ),
+    period: str = typer.Option(
+        "2026-04",
+        "--period",
+        help="Período AAAA-MM del Parquet de etapas.",
+    ),
+    reference_date: str = typer.Option(
+        "2026-04-13",
+        "--reference-date",
+        help="Fecha AAAA-MM-DD de oferta y homologación operacional.",
+    ),
+) -> None:
+    settings = _settings()
+    try:
+        selected_reference_date = date.fromisoformat(
+            reference_date.strip()
+        )
+    except ValueError:
+        raise typer.BadParameter(
+            "--reference-date debe usar el formato AAAA-MM-DD."
+        ) from None
+    period_token = period.strip().replace("-", "_")
+    date_token = selected_reference_date.isoformat().replace("-", "_")
+    try:
+        result = build_network_kpis(
+            stage_path=(
+                settings.processed_dir
+                / f"stage_boardings_{period_token}.parquet"
+            ),
+            crosswalk_path=(
+                settings.processed_dir
+                / f"stage_service_crosswalk_{date_token}.parquet"
+            ),
+            supply_path=(
+                settings.processed_dir
+                / f"operational_supply_{date_token}.parquet"
+            ),
+            route_catalog_path=(
+                settings.processed_dir / "route_catalog.csv"
+            ),
+            processed_dir=settings.processed_dir,
+            reports_dir=settings.reports_dir,
+            day_type=day_type,
+        )
+    except (NetworkKpiError, OSError, ValueError) as exc:
+        console.print(
+            f"[red]No se pudieron construir los KPIs de red:[/red] {exc}"
+        )
+        raise typer.Exit(code=2) from None
+
+    summary = Table(
+        title=(
+            f"KPIs de red — {result.day_type} — {result.period} — "
+            f"oferta {result.reference_date}"
+        )
+    )
+    summary.add_column("Métrica")
+    summary.add_column("Valor", justify="right")
+    summary.add_row("Filas recorrido-sentido-período", f"{result.output_rows:,}")
+    summary.add_row("Recorridos", f"{result.unique_routes:,}")
+    summary.add_row(
+        "Recorrido-sentido",
+        f"{result.unique_route_directions:,}",
+    )
+    summary.add_row(
+        "Cobertura de demanda homologada",
+        f"{_format_number_es(result.demand_mapping_coverage_pct, 2)}%",
+    )
+    summary.add_row(
+        "Filas comparables",
+        f"{result.comparable_rows:,}",
+    )
+    summary.add_row(
+        "Comparables con homologación directa",
+        f"{result.high_confidence_comparable_rows:,}",
+    )
+    summary.add_row(
+        "Demanda homologada directamente",
+        (
+            _format_number_es(
+                result.high_confidence_share_of_mapped_demand_pct,
+                2,
+            )
+            + "%"
+        ),
+    )
+    summary.add_row(
+        "Demanda sin salidas programadas",
+        (
+            f"{result.demand_without_supply_rows:,} filas / "
+            f"{_format_number_es(
+                result.demand_without_supply_average_boardings
+            )} subidas promedio"
+        ),
+    )
+    summary.add_row(
+        "Demanda sin salidas, homologación directa",
+        (
+            f"{result.high_confidence_demand_without_supply_rows:,} "
+            "filas / "
+            + _format_number_es(
+                result.high_confidence_demand_without_supply_average_boardings
+            )
+            + " subidas promedio"
+        ),
+    )
+    summary.add_row(
+        "Oferta sin abordajes observados",
+        f"{result.supply_without_observed_demand_rows:,} filas",
+    )
+    summary.add_row(
+        "Cobertura sentidos GTFS vigentes",
+        (
+            _format_number_es(
+                result.active_current_gtfs_direction_coverage_pct,
+                2,
+            )
+            + "%"
+        ),
+    )
+    console.print(summary)
+    console.print(
+        "Fechas de demanda: " + ", ".join(result.service_dates)
+    )
+    console.print(f"Parquet: {result.output_path}")
+    console.print(f"Reporte: {result.report_path}")
+    console.print(
+        "Siguiente consulta: python -m redopt.cli network-ranking "
+        "--metric intensity --order high --top 20"
+    )
+
+
+@app.command("network-ranking")
+def network_ranking(
+    metric: str = typer.Option(
+        "intensity",
+        "--metric",
+        help=(
+            "intensity, boardings-per-departure, boardings-per-km "
+            "o boardings."
+        ),
+    ),
+    order: str = typer.Option(
+        "high",
+        "--order",
+        help="high para mayores valores o low para menores.",
+    ),
+    top: int = typer.Option(
+        20,
+        "--top",
+        min=1,
+        max=200,
+        help="Cantidad máxima de filas mostradas.",
+    ),
+    operating_period: str | None = typer.Option(
+        None,
+        "--operating-period",
+        help="Código operacional, por ejemplo PMA, TPMA o PTA1.",
+    ),
+    direction: int | None = typer.Option(
+        None,
+        "--direction",
+        min=0,
+        max=1,
+        help="Sentido GTFS 0 o 1.",
+    ),
+    min_boardings: float = typer.Option(
+        100.0,
+        "--min-boardings",
+        min=0.0,
+        help="Subidas promedio mínimas para entrar al ranking.",
+    ),
+    minimum_mapping_confidence: str = typer.Option(
+        "high",
+        "--minimum-mapping-confidence",
+        help=(
+            "high usa sólo parámetros directos; mixed agrega filas "
+            "mixtas; any incluye también fallbacks."
+        ),
+    ),
+    day_type: str = typer.Option(
+        "LABORAL",
+        "--day-type",
+        help="LABORAL, SABADO o DOMINGO.",
+    ),
+    period: str = typer.Option(
+        "2026-04",
+        "--period",
+        help="Período AAAA-MM del dataset.",
+    ),
+    reference_date: str = typer.Option(
+        "2026-04-13",
+        "--reference-date",
+        help="Fecha AAAA-MM-DD de oferta y homologación.",
+    ),
+) -> None:
+    settings = _settings()
+    try:
+        selected_reference_date = date.fromisoformat(
+            reference_date.strip()
+        )
+    except ValueError:
+        raise typer.BadParameter(
+            "--reference-date debe usar el formato AAAA-MM-DD."
+        ) from None
+    day_token = (
+        day_type.strip()
+        .upper()
+        .replace("Á", "A")
+        .replace("É", "E")
+        .replace("Í", "I")
+        .replace("Ó", "O")
+        .replace("Ú", "U")
+        .lower()
+    )
+    period_token = period.strip().replace("-", "_")
+    date_token = selected_reference_date.isoformat().replace("-", "_")
+    kpi_path = (
+        settings.processed_dir
+        / f"network_kpis_{period_token}_{date_token}_{day_token}.parquet"
+    )
+    try:
+        result = rank_network_kpis(
+            kpi_path=kpi_path,
+            reports_dir=settings.reports_dir,
+            metric=metric,
+            order=order,
+            top_n=top,
+            period_code=operating_period,
+            direction_id=direction,
+            min_average_boardings=min_boardings,
+            minimum_mapping_confidence=minimum_mapping_confidence,
+        )
+    except (NetworkKpiError, OSError, ValueError) as exc:
+        console.print(
+            f"[red]No se pudo construir el ranking de red:[/red] {exc}"
+        )
+        raise typer.Exit(code=2) from None
+
+    metric_labels = {
+        "intensity": "Índice abordajes/capacidad",
+        "boardings-per-departure": "Abordajes por salida",
+        "boardings-per-km": "Abordajes por km-vehículo",
+        "boardings": "Abordajes promedio",
+    }
+    ranking = Table(
+        title=(
+            f"Ranking de red — {metric_labels[result.metric]} — "
+            f"{result.order.upper()} — {result.day_type}"
+        )
+    )
+    ranking.add_column("#", justify="right")
+    ranking.add_column("Recorrido")
+    ranking.add_column("Sentido", justify="right")
+    ranking.add_column("Destino")
+    ranking.add_column("Período")
+    ranking.add_column("Horario")
+    ranking.add_column("Subidas", justify="right")
+    ranking.add_column("Salidas", justify="right")
+    ranking.add_column("A/C", justify="right")
+    ranking.add_column("Subidas/salida", justify="right")
+    for row in result.rows:
+        ranking.add_row(
+            str(row["rank"]),
+            str(row["route_id"]),
+            str(row["direction_id"]),
+            str(row["destination"]),
+            str(row["period_code"]),
+            str(row["time_range"]),
+            _format_number_es(row["average_boardings"]),
+            _format_number_es(row["scheduled_departures"]),
+            (
+                _format_number_es(
+                    row["boarding_capacity_intensity_pct"],
+                    2,
+                )
+                + "%"
+            ),
+            _format_number_es(
+                row["boardings_per_departure"],
+                2,
+            ),
+        )
+    console.print(ranking)
+    console.print(
+        f"Filas elegibles: {result.eligible_rows:,} | "
+        f"mínimo de subidas: {_format_number_es(
+            result.min_average_boardings
+        )} | confianza mínima: "
+        f"{result.minimum_mapping_confidence.upper()}"
+    )
+    console.print(
+        "[yellow]Este ranking es diagnóstico, no una recomendación "
+        "automática de modificar frecuencias. Deben revisarse regularidad, "
+        "carga por tramo, costos y restricciones operacionales.[/yellow]"
     )
     console.print(f"Reporte: {result.report_path}")
 

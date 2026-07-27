@@ -202,3 +202,43 @@ mismo recorrido, sentido, tipo de día y período. Incluye:
 `boarding_capacity_intensity_pct` no debe denominarse ocupación. Los abordajes
 son transacciones acumuladas a lo largo del recorrido y no pasajeros
 simultáneamente dentro del vehículo.
+
+## network_kpis_AAAA_MM_AAAA_MM_DD_tipo_dia.parquet
+
+La granularidad es recorrido–sentido–período operacional para un único tipo de
+día y snapshot de oferta. Además de las métricas del cruce individual, incluye:
+
+| Campo | Uso |
+|---|---|
+| service_days | Número de fechas usadas como denominador del promedio |
+| destination | Destino principal del recorrido-sentido |
+| technical_services | Cantidad de códigos TS cuya oferta se agregó |
+| observed_service_days | Fechas con al menos un abordaje asignado a la fila |
+| high_confidence_average_boardings | Demanda vinculada por clave directa del snapshot |
+| high_confidence_demand_share_pct | Participación de demanda con vínculo directo |
+| mapping_confidence | `HIGH`, `MIXED`, `LOW` o `NO_OBSERVED_DEMAND` |
+| diagnostic_status | Estado de comparabilidad entre demanda y oferta |
+
+`HIGH` exige que toda la demanda de la fila provenga de
+`PARAMETERS_EXACT` o `PARAMETERS_EXTENDED`. `MIXED` combina esos métodos con
+diccionario o fallback. `LOW` contiene sólo reglas secundarias.
+
+Estados de diagnóstico:
+
+| Estado | Interpretación |
+|---|---|
+| COMPARABLE | Abordajes y salidas programadas mayores que cero |
+| DEMAND_WITHOUT_SCHEDULED_DEPARTURES | Abordajes asignados a un período sin salidas |
+| SUPPLY_WITHOUT_OBSERVED_BOARDINGS | Salidas programadas sin abordajes observados |
+| INACTIVE | Oferta y demanda iguales a cero |
+
+Las excepciones se conservan en el Parquet y se resumen en el reporte JSON.
+No deben imputarse como sobreoferta o suboferta sin una auditoría adicional.
+
+## network_ranking_AAAA_MM_AAAA_MM_DD_tipo_dia_*.json
+
+Ordena exclusivamente filas `COMPARABLE` que satisfacen el volumen mínimo y
+el nivel de confianza solicitado. El ranking puede usar intensidad
+abordajes/capacidad, abordajes por salida, abordajes por kilómetro-vehículo o
+volumen promedio. Su posición es descriptiva y no constituye una decisión de
+optimización.

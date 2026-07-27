@@ -21,6 +21,7 @@ Al completar el pipeline tendrás:
 - KPIs de demanda por recorrido, sentido, paradero y media hora.
 - Oferta programada histórica por recorrido, sentido y período operacional.
 - KPIs auditables de abordajes por salida, plaza despachada y kilómetro.
+- Diagnóstico y ranking de toda la red con estados y confianza de homologación.
 
 ## 1. Requisitos
 
@@ -277,7 +278,47 @@ de uso de la oferta: **no es ocupación ni carga máxima**, porque una misma pla
 puede ser utilizada por varios pasajeros durante el recorrido. Para estimar
 ocupación se requieren bajadas o perfiles de carga por tramo.
 
-## 14. Actualizar la fuente GTFS
+## 14. Construir y consultar el diagnóstico de toda la red
+
+Genera la tabla recorrido–sentido–período para un tipo de día:
+
+```powershell
+python -m redopt.cli build-network-kpis --day-type LABORAL --period 2026-04 --reference-date 2026-04-13
+```
+
+Consulta los períodos con mayor intensidad de abordajes:
+
+```powershell
+python -m redopt.cli network-ranking --metric intensity --order high --top 20
+```
+
+Restringe el análisis a la punta mañana:
+
+```powershell
+python -m redopt.cli network-ranking --metric intensity --order high --operating-period PMA --min-boardings 100 --top 20
+```
+
+También puedes usar `boardings-per-departure`, `boardings-per-km` o
+`boardings` como métrica, y `--order low` para revisar los menores valores.
+Por defecto, el ranking incluye sólo filas cuya demanda fue homologada
+directamente contra el snapshot de parámetros. Usa
+`--minimum-mapping-confidence mixed` o `any` únicamente para análisis de
+sensibilidad.
+
+El dataset conserva cuatro estados de calidad:
+
+- `COMPARABLE`: existen abordajes y salidas programadas.
+- `DEMAND_WITHOUT_SCHEDULED_DEPARTURES`: requiere auditoría; no se interpreta
+  automáticamente como falta de buses.
+- `SUPPLY_WITHOUT_OBSERVED_BOARDINGS`: puede ser cero real o una brecha de
+  asignación.
+- `INACTIVE`: no hay oferta ni demanda en ese período.
+
+El ranking es diagnóstico. Antes de recomendar cambios deben incorporarse
+regularidad real, bajadas o carga por tramo, costos y restricciones
+operacionales.
+
+## 15. Actualizar la fuente GTFS
 
 La URL se configura en `.env`:
 
@@ -291,7 +332,7 @@ Cuando DTPM publique una versión nueva, cambia esa URL y ejecuta:
 python run_pipeline.py --force-download
 ```
 
-## 15. Resultados generados
+## 16. Resultados generados
 
 ```text
 data/raw/gtfs/
@@ -303,6 +344,7 @@ data/processed/demand_boardings_AAAA_MM.parquet
 data/processed/stage_boardings_AAAA_MM.parquet
 data/processed/stage_service_crosswalk_AAAA_MM_DD.parquet
 data/processed/operational_supply_AAAA_MM_DD.parquet
+data/processed/network_kpis_AAAA_MM_AAAA_MM_DD_tipo_dia.parquet
 reports/data_quality_report.json
 reports/demand_quality_report.json
 reports/demand_summary_AAAA_MM_tipo_dia.json
@@ -314,10 +356,12 @@ reports/stage_service_crosswalk_AAAA_MM_DD.json
 reports/route_demand_AAAA_MM_recorrido_tipo_dia.json
 reports/operational_supply_AAAA_MM_DD.json
 reports/route_supply_demand_AAAA_MM_recorrido_tipo_dia.json
+reports/network_kpis_AAAA_MM_AAAA_MM_DD_tipo_dia.json
+reports/network_ranking_AAAA_MM_AAAA_MM_DD_tipo_dia_*.json
 reports/maps/*.html
 ```
 
-## 16. Criterios de éxito
+## 17. Criterios de éxito
 
 - Cero errores críticos en la validación.
 - Catálogo de recorridos generado.
@@ -329,12 +373,13 @@ reports/maps/*.html
 - Demanda consultable por recorrido y sentido.
 - Cero diferencias materiales entre frecuencia × duración y salidas oficiales.
 - Oferta y demanda comparables por recorrido, sentido y período.
+- Ranking de red reproducible con filtros de calidad y confianza.
 - Resultados reproducibles desde cero.
 
-## 17. Siguiente etapa
+## 18. Siguiente etapa
 
-Construir una tabla de KPIs para toda la red y priorizar candidatos a revisión
-operacional. Después se incorporarán variables temporales, calendario y
-eventos para predecir demanda fuera de muestra. La optimización de frecuencias
-se abordará sólo después de validar esas predicciones y de definir restricciones
-operacionales, costos y niveles de servicio.
+Extender la agregación de Tabla de Etapas con bajadas anonimizadas para
+reconstruir perfiles de carga por tramo, sin persistir identificadores de
+tarjetas. Ese perfil permitirá distinguir abordajes acumulados de ocupación
+simultánea. Después se incorporarán variables temporales, calendario y eventos
+para predecir demanda fuera de muestra.

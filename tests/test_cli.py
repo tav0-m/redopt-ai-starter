@@ -168,3 +168,23 @@ def test_route_supply_demand_is_registered() -> None:
     assert "--direction" in result.stdout
     assert "--day-type" in result.stdout
     assert "--reference-date" in result.stdout
+
+
+def test_build_network_kpis_is_registered() -> None:
+    result = runner.invoke(app, ["build-network-kpis", "--help"])
+
+    assert result.exit_code == 0
+    assert "--day-type" in result.stdout
+    assert "--period" in result.stdout
+    assert "--reference-date" in result.stdout
+
+
+def test_network_ranking_is_registered() -> None:
+    result = runner.invoke(app, ["network-ranking", "--help"])
+
+    assert result.exit_code == 0
+    assert "--metric" in result.stdout
+    assert "--order" in result.stdout
+    assert "--operating-period" in result.stdout
+    assert "--min-boardings" in result.stdout
+    assert "--minimum-mapping-con" in result.stdout
