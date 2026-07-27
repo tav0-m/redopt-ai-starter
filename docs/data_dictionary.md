@@ -124,3 +124,31 @@ La granularidad es fecha–modo–servicio técnico–parada–media hora. El pi
 lee sólo las columnas necesarias y no persiste `id_etapa`,
 `correlativo_viajes` ni `correlativo_etapas`. La Tabla de Etapas se deriva de
 registros de pago y, al igual que la matriz agregada, no incorpora evasión.
+
+## stage_service_crosswalk_AAAA_MM_DD.parquet
+
+| Campo | Uso |
+|---|---|
+| reference_date | Fecha usada para seleccionar el snapshot operacional |
+| snapshot_sheet | Hoja histórica de frecuencias seleccionada |
+| snapshot_valid_from | Inicio de vigencia inferido |
+| snapshot_valid_to | Fin de vigencia inferido por el siguiente snapshot |
+| technical_service_code | Código completo observado en Tabla de Etapas |
+| parsed_base_ts_code | Componente base del Código TS |
+| parsed_extension_code | Extensión operacional, cuando existe |
+| parsed_pattern_code | Patrón técnico dentro del servicio |
+| direction_code | `I` para ida o `R` para retorno |
+| matched_ts_code | Código TS oficial finalmente utilizado |
+| route_id | Código de usuario y recorrido comercial |
+| direction_id | Sentido GTFS: `0` para ida y `1` para retorno |
+| business_unit | Unidad de negocio o servicio |
+| mapping_method | Regla oficial exacta o fallback controlado utilizado |
+| matched_to_operations | Coincidencia con Parámetros o diccionario operacional |
+| matched_to_current_gtfs | Recorrido presente en el GTFS vigente |
+| direction_in_current_gtfs | Recorrido-sentido presente en el GTFS vigente |
+| observed_stage_records | Etapas observadas asociadas al código |
+| expanded_boardings | Subidas expandidas asociadas al código |
+
+La jerarquía prioriza el snapshot histórico de Parámetros, luego la extensión
+exacta del diccionario operacional y finalmente el Código TS base oficial.
+Nunca se unen servicios por distancia textual.

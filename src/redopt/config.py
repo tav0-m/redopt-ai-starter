@@ -12,6 +12,7 @@ class Settings:
     project_root: Path
     gtfs_url: str
     stages_url: str
+    operations_url: str
     data_dir: Path
     reports_dir: Path
 
@@ -43,6 +44,13 @@ class Settings:
                 (
                     "https://www.dtpm.cl/descargas/modelos_y_matrices/"
                     "Etapas-2026-04.zip"
+                ),
+            ),
+            operations_url=os.getenv(
+                "DTPM_OPERATIONS_URL",
+                (
+                    "https://www.dtpm.cl/descargas/poss26/"
+                    "16-Consolidado-Parametros-2026-07-04.xlsx"
                 ),
             ),
             data_dir=root / os.getenv("REDOPT_DATA_DIR", "data"),

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from datetime import date
 from pathlib import Path
 
 import pandas as pd
@@ -8,6 +9,10 @@ from rich.console import Console
 from rich.table import Table
 
 from redopt.analysis.demand import DemandSummaryError, build_demand_summary
+from redopt.analysis.route_demand import (
+    RouteDemandError,
+    build_route_demand_summary,
+)
 from redopt.analysis.stage_demand import (
     StageDemandComparisonError,
     compare_stage_to_reference_demand,
@@ -17,10 +22,18 @@ from redopt.ingestion.demand import (
     DemandValidationError,
     ingest_demand_workbook,
 )
+from redopt.ingestion.operations import (
+    OperationsDownloadError,
+    download_operations_workbook,
+)
 from redopt.ingestion.stages import (
     StageValidationError,
     aggregate_stage_files,
     download_stage_days,
+)
+from redopt.processing.service_crosswalk import (
+    ServiceCrosswalkError,
+    build_stage_service_crosswalk,
 )
 from redopt.visualization.maps import create_route_map
 
@@ -559,11 +572,23 @@ def process_stages(
         )
 
     try:
+        def show_progress(
+            path: Path,
+            file_records: int,
+            cumulative_records: int,
+        ) -> None:
+            console.print(
+                f"[cyan]Procesado {path.name}:[/cyan] "
+                f"{file_records:,} registros "
+                f"({cumulative_records:,} acumulados)."
+            )
+
         result = aggregate_stage_files(
             source_paths=selected_paths,
             processed_dir=settings.processed_dir,
             reports_dir=settings.reports_dir,
             chunk_size=chunk_size,
+            progress_callback=show_progress,
         )
     except (StageValidationError, OSError, ValueError) as exc:
         console.print(
@@ -671,6 +696,278 @@ def compare_stage_demand(
     console.print(
         "Nota: se compara el promedio de los días descargados contra el "
         "promedio oficial del tipo de día; no se espera igualdad exacta."
+    )
+    console.print(f"Reporte: {result.report_path}")
+
+
+@app.command("build-service-crosswalk")
+def build_service_crosswalk(
+    reference_date: str = typer.Option(
+        ...,
+        "--reference-date",
+        help="Fecha operacional de referencia en formato AAAA-MM-DD.",
+    ),
+    period: str = typer.Option(
+        "2026-04",
+        "--period",
+        help="Período AAAA-MM del Parquet de etapas.",
+    ),
+    input_path: Path | None = typer.Option(
+        None,
+        "--input",
+        help=(
+            "Consolidado oficial de Parámetros de Operación. "
+            "Si se omite, se busca en data/raw/operations."
+        ),
+    ),
+) -> None:
+    settings = _settings()
+    try:
+        selected_date = date.fromisoformat(reference_date.strip())
+    except ValueError:
+        raise typer.BadParameter(
+            "--reference-date debe usar el formato AAAA-MM-DD."
+        ) from None
+
+    if input_path is None:
+        candidates = sorted(
+            (settings.raw_dir / "operations").glob("*.xlsx")
+        )
+        if not candidates:
+            raise typer.BadParameter(
+                "No hay libros XLSX en data/raw/operations."
+            )
+        if len(candidates) > 1:
+            available = ", ".join(path.name for path in candidates)
+            raise typer.BadParameter(
+                "Hay más de un libro operacional. Indica --input. "
+                f"Disponibles: {available}"
+            )
+        input_path = candidates[0]
+
+    period_token = period.strip().replace("-", "_")
+    stage_path = (
+        settings.processed_dir
+        / f"stage_boardings_{period_token}.parquet"
+    )
+    route_catalog_path = settings.processed_dir / "route_catalog.csv"
+    try:
+        result = build_stage_service_crosswalk(
+            stage_path=stage_path,
+            operations_path=input_path,
+            route_catalog_path=route_catalog_path,
+            processed_dir=settings.processed_dir,
+            reports_dir=settings.reports_dir,
+            reference_date=selected_date,
+        )
+    except (ServiceCrosswalkError, OSError, ValueError) as exc:
+        console.print(
+            f"[red]No se pudo construir la homologación:[/red] {exc}"
+        )
+        raise typer.Exit(code=2) from None
+
+    summary = Table(
+        title=(
+            "Homologación servicio técnico a recorrido-sentido "
+            f"— {result.reference_date}"
+        )
+    )
+    summary.add_column("Métrica")
+    summary.add_column("Valor", justify="right")
+    summary.add_row("Snapshot", result.snapshot_sheet)
+    summary.add_row(
+        "Vigencia inferida",
+        f"{result.snapshot_valid_from} a {result.snapshot_valid_to}",
+    )
+    summary.add_row(
+        "Códigos técnicos homologados",
+        (
+            f"{result.matched_unique_service_codes} / "
+            f"{result.unique_service_codes}"
+        ),
+    )
+    summary.add_row(
+        "Cobertura de registros",
+        f"{_format_number_es(result.operations_record_coverage_pct, 2)}%",
+    )
+    summary.add_row(
+        "Cobertura de demanda",
+        f"{_format_number_es(result.operations_demand_coverage_pct, 2)}%",
+    )
+    summary.add_row(
+        "Cobertura demanda en recorrido-sentido GTFS vigente",
+        f"{_format_number_es(result.gtfs_demand_coverage_pct, 2)}%",
+    )
+    console.print(summary)
+
+    if result.unmatched_services:
+        exceptions = Table(title="Principales códigos no homologados")
+        exceptions.add_column("Código técnico")
+        exceptions.add_column("Registros", justify="right")
+        exceptions.add_column("Subidas", justify="right")
+        for row in result.unmatched_services[:10]:
+            exceptions.add_row(
+                str(row["technical_service_code"]),
+                str(row["observed_stage_records"]),
+                _format_number_es(row["expanded_boardings"]),
+            )
+        console.print(exceptions)
+
+    console.print(f"Parquet: {result.output_path}")
+    console.print(f"Reporte: {result.report_path}")
+
+
+@app.command("download-operations")
+def download_operations(
+    force: bool = typer.Option(
+        False,
+        "--force",
+        help="Reemplaza el consolidado ya descargado.",
+    ),
+) -> None:
+    settings = _settings()
+    try:
+        result = download_operations_workbook(
+            source_url=settings.operations_url,
+            output_dir=settings.raw_dir / "operations",
+            reports_dir=settings.reports_dir,
+            force=force,
+        )
+    except (OperationsDownloadError, OSError, ValueError) as exc:
+        console.print(
+            f"[red]No se pudo descargar el consolidado operacional:[/red] "
+            f"{exc}"
+        )
+        raise typer.Exit(code=2) from None
+
+    status = (
+        "reutilizado"
+        if result.reused_existing_file
+        else "descargado y verificado"
+    )
+    console.print(
+        f"[green]Consolidado operacional {status}.[/green] "
+        f"({result.size_bytes / (1024**2):.1f} MiB)"
+    )
+    console.print(f"Archivo: {result.output_path}")
+    console.print(
+        "Siguiente paso: python -m redopt.cli build-service-crosswalk "
+        "--reference-date AAAA-MM-DD"
+    )
+
+
+@app.command("route-demand")
+def route_demand(
+    route: str = typer.Option(
+        ...,
+        "--route",
+        help="Código comercial del recorrido, por ejemplo B03.",
+    ),
+    direction: int | None = typer.Option(
+        None,
+        "--direction",
+        min=0,
+        max=1,
+        help="Sentido GTFS 0 o 1.",
+    ),
+    day_type: str = typer.Option(
+        "LABORAL",
+        "--day-type",
+        help="LABORAL, SABADO o DOMINGO.",
+    ),
+    period: str = typer.Option(
+        "2026-04",
+        "--period",
+        help="Período AAAA-MM.",
+    ),
+    crosswalk_date: str = typer.Option(
+        "2026-04-13",
+        "--crosswalk-date",
+        help="Fecha AAAA-MM-DD de la homologación operacional.",
+    ),
+    top: int = typer.Option(
+        10,
+        "--top",
+        min=1,
+        max=50,
+        help="Cantidad de paraderos mostrados por sentido.",
+    ),
+) -> None:
+    settings = _settings()
+    period_token = period.strip().replace("-", "_")
+    crosswalk_token = crosswalk_date.strip().replace("-", "_")
+    stage_path = (
+        settings.processed_dir
+        / f"stage_boardings_{period_token}.parquet"
+    )
+    crosswalk_path = (
+        settings.processed_dir
+        / f"stage_service_crosswalk_{crosswalk_token}.parquet"
+    )
+    route_catalog_path = settings.processed_dir / "route_catalog.csv"
+    try:
+        result = build_route_demand_summary(
+            stage_path=stage_path,
+            crosswalk_path=crosswalk_path,
+            route_catalog_path=route_catalog_path,
+            reports_dir=settings.reports_dir,
+            route_query=route,
+            day_type=day_type,
+            direction_id=direction,
+            top_n=top,
+        )
+    except (RouteDemandError, OSError, ValueError) as exc:
+        console.print(
+            f"[red]No se pudo resumir la demanda del recorrido:[/red] {exc}"
+        )
+        raise typer.Exit(code=2) from None
+
+    summary = Table(
+        title=(
+            f"Demanda del recorrido {result.route_id} — "
+            f"{result.day_type} — {result.period}"
+        )
+    )
+    summary.add_column("Sentido")
+    summary.add_column("Destino")
+    summary.add_column("Días", justify="right")
+    summary.add_column("Subidas promedio", justify="right")
+    summary.add_column("Media hora punta")
+    summary.add_column("Subidas punta", justify="right")
+    for row in result.directions:
+        summary.add_row(
+            str(row["direction_id"]),
+            str(row["destination"]),
+            str(row["service_days"]),
+            _format_number_es(row["average_boardings"]),
+            str(row["peak_time_slot"]),
+            _format_number_es(row["peak_average_boardings"]),
+        )
+    console.print(summary)
+    console.print(
+        "Subidas promedio del recorrido seleccionado: "
+        f"{_format_number_es(result.average_boardings)}"
+    )
+
+    for row in result.directions:
+        stops = Table(
+            title=(
+                f"Top {top} paraderos — sentido "
+                f"{row['direction_id']} — {row['destination']}"
+            )
+        )
+        stops.add_column("Paradero")
+        stops.add_column("Comuna")
+        stops.add_column("Subidas promedio", justify="right")
+        for stop in row["top_stops"]:
+            stops.add_row(
+                str(stop["stop_id"] or "N/D"),
+                str(stop["commune"] or "N/D"),
+                _format_number_es(stop["average_boardings"]),
+            )
+        console.print(stops)
+    console.print(
+        "Fechas consideradas: " + ", ".join(result.service_dates)
     )
     console.print(f"Reporte: {result.report_path}")
 

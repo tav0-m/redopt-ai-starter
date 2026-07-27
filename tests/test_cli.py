@@ -121,3 +121,29 @@ def test_compare_stage_demand_is_registered() -> None:
     assert "--day-type" in result.stdout
     assert "--period" in result.stdout
     assert "--tolerance-pct" in result.stdout
+
+
+def test_build_service_crosswalk_is_registered() -> None:
+    result = runner.invoke(app, ["build-service-crosswalk", "--help"])
+
+    assert result.exit_code == 0
+    assert "--reference-date" in result.stdout
+    assert "--period" in result.stdout
+    assert "--input" in result.stdout
+
+
+def test_download_operations_is_registered() -> None:
+    result = runner.invoke(app, ["download-operations", "--help"])
+
+    assert result.exit_code == 0
+    assert "--force" in result.stdout
+
+
+def test_route_demand_is_registered() -> None:
+    result = runner.invoke(app, ["route-demand", "--help"])
+
+    assert result.exit_code == 0
+    assert "--route" in result.stdout
+    assert "--direction" in result.stdout
+    assert "--day-type" in result.stdout
+    assert "--crosswalk-date" in result.stdout

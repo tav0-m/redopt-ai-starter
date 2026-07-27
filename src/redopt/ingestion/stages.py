@@ -9,6 +9,7 @@ import struct
 import unicodedata
 import zipfile
 import zlib
+from collections.abc import Callable
 from collections import Counter
 from dataclasses import asdict, dataclass
 from pathlib import Path
@@ -451,6 +452,8 @@ def _create_aggregation_database(path: Path) -> sqlite3.Connection:
     connection.execute("PRAGMA journal_mode=OFF")
     connection.execute("PRAGMA synchronous=OFF")
     connection.execute("PRAGMA temp_store=FILE")
+    connection.execute("PRAGMA cache_size=-262144")
+    connection.execute("PRAGMA locking_mode=EXCLUSIVE")
     dimension_sql = ",\n".join(
         (
             f"{column} INTEGER NOT NULL"
@@ -695,6 +698,7 @@ def aggregate_stage_files(
     reports_dir: Path,
     *,
     chunk_size: int = 250_000,
+    progress_callback: Callable[[Path, int, int], None] | None = None,
 ) -> StageIngestionResult:
     """Agrega etapas por servicio, parada y media hora sin persistir tarjetas."""
     paths = list(
@@ -728,6 +732,7 @@ def aggregate_stage_files(
     periods: set[str] = set()
     try:
         for path in paths:
+            file_records = 0
             try:
                 header = pd.read_csv(
                     path,
@@ -765,6 +770,7 @@ def aggregate_stage_files(
                 )
                 _upsert_aggregation(connection, grouped)
                 input_records += int(stats["input_records"])
+                file_records += int(stats["input_records"])
                 total_expanded_boardings += float(
                     stats["expanded_boardings"]
                 )
@@ -779,6 +785,8 @@ def aggregate_stage_files(
                 day_type_records.update(stats["day_type_records"])
                 service_dates.update(stats["service_dates"])
                 periods.update(stats["periods"])
+            if progress_callback is not None:
+                progress_callback(path, file_records, input_records)
 
         if len(periods) != 1:
             raise StageValidationError(

@@ -17,6 +17,8 @@ Al completar el pipeline tendrás:
 - Demanda promedio por parada y media hora.
 - Etapas diarias agregadas por servicio técnico, parada y media hora.
 - Control cruzado entre dos fuentes oficiales de demanda.
+- Homologación temporal de servicios técnicos a recorrido-sentido GTFS.
+- KPIs de demanda por recorrido, sentido, paradero y media hora.
 
 ## 1. Requisitos
 
@@ -177,7 +179,7 @@ python -m redopt.cli process-stages
 Para descargar varios días, repite `--date` en una sola línea:
 
 ```powershell
-python -m redopt.cli download-stages --date 2026-04-13 --date 2026-04-14 --date 2026-04-15 --date 2026-04-16 --date 2026-04-17
+python -m redopt.cli download-stages --date 2026-04-11 --date 2026-04-12 --date 2026-04-13 --date 2026-04-14 --date 2026-04-15 --date 2026-04-16 --date 2026-04-17
 ```
 
 Después, vuelve a ejecutar `process-stages`. El procesamiento:
@@ -203,7 +205,43 @@ Compara el promedio de los días descargados con la matriz promedio del mismo
 tipo de día. Una diferencia bajo la tolerancia se informa como `OK`; no se
 espera igualdad exacta entre un día particular y un promedio.
 
-## 11. Actualizar la fuente GTFS
+## 11. Homologar servicios técnicos con recorridos comerciales
+
+Descarga el Consolidado oficial de Parámetros de Operación:
+
+```powershell
+python -m redopt.cli download-operations
+```
+
+Construye la homologación con una fecha comprendida en la semana analizada:
+
+```powershell
+python -m redopt.cli build-service-crosswalk --reference-date 2026-04-13 --period 2026-04
+```
+
+El comando selecciona automáticamente el snapshot histórico que cubre la
+fecha, interpreta el servicio y sentido técnicos, y los cruza con el código de
+usuario del Programa de Operación y el catálogo GTFS. Las coincidencias usan
+claves oficiales exactas y dejan como excepciones los códigos ambiguos o no
+documentados.
+
+## 12. Consultar demanda por recorrido y sentido
+
+```powershell
+python -m redopt.cli route-demand --route B03 --day-type LABORAL --top 5
+```
+
+Para consultar un solo sentido:
+
+```powershell
+python -m redopt.cli route-demand --route 506 --direction 0 --day-type LABORAL --top 10
+```
+
+La salida entrega destino, subidas diarias promedio, media hora punta y los
+paraderos con mayor demanda. Los promedios se calculan sobre las fechas
+disponibles del tipo de día seleccionado.
+
+## 13. Actualizar la fuente GTFS
 
 La URL se configura en `.env`:
 
@@ -217,7 +255,7 @@ Cuando DTPM publique una versión nueva, cambia esa URL y ejecuta:
 python run_pipeline.py --force-download
 ```
 
-## 12. Resultados generados
+## 14. Resultados generados
 
 ```text
 data/raw/gtfs/
@@ -227,16 +265,20 @@ data/processed/trip_stop_sequence.parquet  # o .csv.gz como respaldo
 data/processed/route_summary.csv
 data/processed/demand_boardings_AAAA_MM.parquet
 data/processed/stage_boardings_AAAA_MM.parquet
+data/processed/stage_service_crosswalk_AAAA_MM_DD.parquet
 reports/data_quality_report.json
 reports/demand_quality_report.json
 reports/demand_summary_AAAA_MM_tipo_dia.json
 reports/stage_download_manifest.json
 reports/stage_quality_report_AAAA_MM.json
 reports/stage_demand_comparison_AAAA_MM_tipo_dia.json
+reports/operations_download_manifest.json
+reports/stage_service_crosswalk_AAAA_MM_DD.json
+reports/route_demand_AAAA_MM_recorrido_tipo_dia.json
 reports/maps/*.html
 ```
 
-## 13. Criterios de éxito
+## 15. Criterios de éxito
 
 - Cero errores críticos en la validación.
 - Catálogo de recorridos generado.
@@ -244,11 +286,13 @@ reports/maps/*.html
 - Al menos un mapa interactivo generado.
 - Tabla de Etapas agregada sin identificadores de tarjetas.
 - Comparación entre fuentes dentro de la tolerancia definida.
+- Cobertura de demanda superior al 98 % en la homologación operacional.
+- Demanda consultable por recorrido y sentido.
 - Resultados reproducibles desde cero.
 
-## 14. Siguiente etapa
+## 16. Siguiente etapa
 
-Construir y validar la homologación entre `technical_service_code` y el
-recorrido-sentido comercial del GTFS. Sólo después se calcularán KPIs y
-modelos de demanda por recorrido, evitando uniones heurísticas que puedan
-asignar pasajeros al servicio equivocado.
+Integrar frecuencias y capacidades del Programa de Operación para calcular
+carga estimada, demanda por salida, brecha demanda-oferta y recorridos
+candidatos a ajustes de frecuencia. Estos indicadores serán la base auditable
+antes de entrenar modelos predictivos u optimizadores.
