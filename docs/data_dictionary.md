@@ -125,6 +125,25 @@ lee sólo las columnas necesarias y no persiste `id_etapa`,
 `correlativo_viajes` ni `correlativo_etapas`. La Tabla de Etapas se deriva de
 registros de pago y, al igual que la matriz agregada, no incorpora evasión.
 
+## stage_od_AAAA_MM.parquet
+
+| Campo | Uso |
+|---|---|
+| period / service_date / day_type | Período, fecha real y tipo de día |
+| mode | `BUS` o `ZP` |
+| technical_service_code | Servicio técnico común a subida y bajada |
+| boarding_stop_id / alighting_stop_id | Códigos internos de origen y destino |
+| boarding_time_slot / boarding_half_hour_index | Bloque de inicio del viaje |
+| observed_stage_records | Cantidad de etapas anonimizadas agregadas |
+| expanded_passenger_trips | Suma del factor de expansión de esas etapas |
+
+La granularidad es fecha–servicio técnico–origen–destino–media hora de subida.
+Sólo se incluyen etapas con bajada completa, tiempos válidos, servicio de
+subida igual al de bajada y origen distinto del destino. Las etapas con cambio
+de servicio se excluyen porque no existe evidencia suficiente para asignar el
+tramo intermedio. El procesador selecciona columnas por nombre y no lee ni
+persiste identificadores de tarjeta, viaje o etapa.
+
 ## stage_service_crosswalk_AAAA_MM_DD.parquet
 
 | Campo | Uso |
@@ -234,6 +253,34 @@ Estados de diagnóstico:
 
 Las excepciones se conservan en el Parquet y se resumen en el reporte JSON.
 No deben imputarse como sobreoferta o suboferta sin una auditoría adicional.
+
+## route_load_profile_AAAA_MM_recorrido_tipo_dia.parquet
+
+La granularidad es recorrido–sentido–período operacional–tramo consecutivo de
+una secuencia GTFS representativa.
+
+| Campo | Uso |
+|---|---|
+| service_days | Fechas de demanda usadas en el promedio |
+| gtfs_reference / pattern_id | Fuente y huella de la secuencia seleccionada |
+| pattern_trip_templates / sequence_stops | Soporte programado y largo del patrón |
+| sequence_coverage_pct | Demanda OD homologada cuyo origen precede al destino |
+| from_stop_id / to_stop_id | Extremos públicos del tramo GTFS |
+| average_boardings_at_from_stop | Subidas promedio asignadas al inicio del tramo |
+| average_alightings_at_from_stop | Bajadas promedio asignadas a esa parada |
+| average_passenger_crossings_per_day | Pasajeros simultáneos promedio que cruzan el tramo |
+| scheduled_departures | Salidas programadas del período |
+| average_places_per_departure | Plazas programadas / salidas |
+| estimated_passengers_per_departure | Pasajeros del tramo / salidas |
+| estimated_load_factor_pct | Pasajeros del tramo / plazas programadas × 100 |
+| diagnostic_status | Comparabilidad de demanda mapeada y oferta |
+
+El reporte JSON añade cobertura de homologación de paradas, cobertura
+extremo a extremo, fechas usadas, máximo error de balance y el tramo de mayor
+carga por período. `estimated_load_factor_pct` es un promedio sobre salidas
+programadas, no el máximo observado de un vehículo. Si
+`sequence_coverage_pct` es menor que 90 %, el perfil debe tratarse como
+exploratorio hasta revisar variantes, circularidad o bajadas estimadas.
 
 ## network_ranking_AAAA_MM_AAAA_MM_DD_tipo_dia_*.json
 

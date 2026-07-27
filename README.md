@@ -1,4 +1,4 @@
-# RedOpt AI — Sprint 2
+# RedOpt AI — Sprint 3
 
 Pipeline reproducible para integrar oferta GTFS y demanda observada de Red
 Movilidad de Santiago.
@@ -22,6 +22,8 @@ Al completar el pipeline tendrás:
 - Oferta programada histórica por recorrido, sentido y período operacional.
 - KPIs auditables de abordajes por salida, plaza despachada y kilómetro.
 - Diagnóstico y ranking de toda la red con estados y confianza de homologación.
+- Pares origen–destino anonimizados a partir de bajadas estimadas.
+- Perfiles de carga promedio por tramo y período operacional.
 
 ## 1. Requisitos
 
@@ -197,6 +199,18 @@ Después, vuelve a ejecutar `process-stages`. El procesamiento:
 Todavía no debe interpretarse como el código comercial GTFS sin una tabla de
 homologación explícita.
 
+Para construir pares origen–destino anonimizados desde los mismos archivos:
+
+```powershell
+python -m redopt.cli process-stage-od
+```
+
+Este segundo proceso conserva sólo BUS/ZP con bajada completa, subida y bajada
+en el mismo servicio técnico y tiempo de viaje no negativo. Agrega los viajes
+por fecha, servicio, origen, destino y media hora antes de persistirlos; no lee
+ni guarda identificadores de tarjeta, viaje o etapa. El reporte separa la
+cobertura con bajada completa de la cobertura estrictamente utilizable.
+
 ## 10. Comparar las dos fuentes de demanda
 
 ```powershell
@@ -318,7 +332,34 @@ El ranking es diagnóstico. Antes de recomendar cambios deben incorporarse
 regularidad real, bajadas o carga por tramo, costos y restricciones
 operacionales.
 
-## 15. Actualizar la fuente GTFS
+## 15. Construir un perfil de carga por tramo
+
+Después de ejecutar `process-demand`, `process-stage-od`, la homologación de
+servicios y el procesamiento de oferta, genera el perfil para un recorrido:
+
+```powershell
+python -m redopt.cli route-load-profile --route B03 --day-type LABORAL --period 2026-04 --reference-date 2026-04-13
+```
+
+Para restringirlo a un sentido:
+
+```powershell
+python -m redopt.cli route-load-profile --route 506 --direction 0 --day-type LABORAL --period 2026-04 --reference-date 2026-04-13
+```
+
+El cálculo homologa códigos internos de parada con códigos GTFS, selecciona la
+secuencia de paradas que explica más flujo OD, reconstruye subidas, bajadas y
+pasajeros simultáneos promedio por tramo, y los divide por las salidas y plazas
+programadas del período. La métrica de carga es un promedio entre salidas:
+**no representa el máximo observado de un bus individual**.
+
+Revisa siempre `sequence_coverage_pct`. Una cobertura inferior a 90 % deja el
+resultado como diagnóstico exploratorio: suele señalar variantes, servicios
+circulares o pares cuya bajada estimada no respeta el orden de una única
+secuencia GTFS. El pipeline no fuerza esos pares a una ruta para evitar
+inventar ocupación.
+
+## 16. Actualizar la fuente GTFS
 
 La URL se configura en `.env`:
 
@@ -332,7 +373,7 @@ Cuando DTPM publique una versión nueva, cambia esa URL y ejecuta:
 python run_pipeline.py --force-download
 ```
 
-## 16. Resultados generados
+## 17. Resultados generados
 
 ```text
 data/raw/gtfs/
@@ -342,14 +383,17 @@ data/processed/trip_stop_sequence.parquet  # o .csv.gz como respaldo
 data/processed/route_summary.csv
 data/processed/demand_boardings_AAAA_MM.parquet
 data/processed/stage_boardings_AAAA_MM.parquet
+data/processed/stage_od_AAAA_MM.parquet
 data/processed/stage_service_crosswalk_AAAA_MM_DD.parquet
 data/processed/operational_supply_AAAA_MM_DD.parquet
 data/processed/network_kpis_AAAA_MM_AAAA_MM_DD_tipo_dia.parquet
+data/processed/route_load_profile_AAAA_MM_recorrido_tipo_dia.parquet
 reports/data_quality_report.json
 reports/demand_quality_report.json
 reports/demand_summary_AAAA_MM_tipo_dia.json
 reports/stage_download_manifest.json
 reports/stage_quality_report_AAAA_MM.json
+reports/stage_od_quality_AAAA_MM.json
 reports/stage_demand_comparison_AAAA_MM_tipo_dia.json
 reports/operations_download_manifest.json
 reports/stage_service_crosswalk_AAAA_MM_DD.json
@@ -358,28 +402,30 @@ reports/operational_supply_AAAA_MM_DD.json
 reports/route_supply_demand_AAAA_MM_recorrido_tipo_dia.json
 reports/network_kpis_AAAA_MM_AAAA_MM_DD_tipo_dia.json
 reports/network_ranking_AAAA_MM_AAAA_MM_DD_tipo_dia_*.json
+reports/route_load_profile_AAAA_MM_recorrido_tipo_dia.json
 reports/maps/*.html
 ```
 
-## 17. Criterios de éxito
+## 18. Criterios de éxito
 
 - Cero errores críticos en la validación.
 - Catálogo de recorridos generado.
 - Recorridos listables desde la terminal.
 - Al menos un mapa interactivo generado.
 - Tabla de Etapas agregada sin identificadores de tarjetas.
+- Pares OD anonimizados con cobertura y exclusiones auditables.
 - Comparación entre fuentes dentro de la tolerancia definida.
 - Cobertura de demanda superior al 98 % en la homologación operacional.
 - Demanda consultable por recorrido y sentido.
 - Cero diferencias materiales entre frecuencia × duración y salidas oficiales.
 - Oferta y demanda comparables por recorrido, sentido y período.
 - Ranking de red reproducible con filtros de calidad y confianza.
+- Perfil de carga con balance final cero y cobertura de secuencia explícita.
 - Resultados reproducibles desde cero.
 
-## 18. Siguiente etapa
+## 19. Siguiente etapa
 
-Extender la agregación de Tabla de Etapas con bajadas anonimizadas para
-reconstruir perfiles de carga por tramo, sin persistir identificadores de
-tarjetas. Ese perfil permitirá distinguir abordajes acumulados de ocupación
-simultánea. Después se incorporarán variables temporales, calendario y eventos
-para predecir demanda fuera de muestra.
+Auditar y modelar de forma explícita variantes y recorridos circulares para
+elevar la cobertura de secuencia sin asignaciones artificiales. Después se
+incorporarán regularidad real, velocidades, calendario y eventos; con esas
+variables se podrá calibrar capacidad y predecir demanda fuera de muestra.

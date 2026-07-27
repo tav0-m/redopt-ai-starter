@@ -114,6 +114,14 @@ def test_process_stages_is_registered() -> None:
     assert "--chunk-size" in result.stdout
 
 
+def test_process_stage_od_is_registered() -> None:
+    result = runner.invoke(app, ["process-stage-od", "--help"])
+
+    assert result.exit_code == 0
+    assert "--input" in result.stdout
+    assert "--chunk-size" in result.stdout
+
+
 def test_compare_stage_demand_is_registered() -> None:
     result = runner.invoke(app, ["compare-stage-demand", "--help"])
 
@@ -176,6 +184,16 @@ def test_build_network_kpis_is_registered() -> None:
     assert result.exit_code == 0
     assert "--day-type" in result.stdout
     assert "--period" in result.stdout
+    assert "--reference-date" in result.stdout
+
+
+def test_route_load_profile_is_registered() -> None:
+    result = runner.invoke(app, ["route-load-profile", "--help"])
+
+    assert result.exit_code == 0
+    assert "--route" in result.stdout
+    assert "--direction" in result.stdout
+    assert "--day-type" in result.stdout
     assert "--reference-date" in result.stdout
 
 

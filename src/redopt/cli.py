@@ -14,6 +14,10 @@ from redopt.analysis.network_kpis import (
     build_network_kpis,
     rank_network_kpis,
 )
+from redopt.analysis.load_profiles import (
+    LoadProfileError,
+    build_route_load_profile,
+)
 from redopt.analysis.route_demand import (
     RouteDemandError,
     build_route_demand_summary,
@@ -39,6 +43,10 @@ from redopt.ingestion.stages import (
     StageValidationError,
     aggregate_stage_files,
     download_stage_days,
+)
+from redopt.ingestion.stage_od import (
+    StageOdValidationError,
+    aggregate_stage_od_files,
 )
 from redopt.processing.service_crosswalk import (
     ServiceCrosswalkError,
@@ -635,6 +643,103 @@ def process_stages(
     )
     console.print(
         "Privacidad: no se persistieron identificadores de tarjetas."
+    )
+    console.print(f"Parquet: {result.output_path}")
+    console.print(f"Reporte: {result.report_path}")
+
+
+@app.command("process-stage-od")
+def process_stage_od(
+    input_paths: list[Path] = typer.Option(
+        [],
+        "--input",
+        help=(
+            "CSV.GZ diario de etapas. Puede repetirse. "
+            "Si se omite, se procesan todos los archivos descargados."
+        ),
+    ),
+    chunk_size: int = typer.Option(
+        250_000,
+        "--chunk-size",
+        min=10_000,
+        max=2_000_000,
+        help="Filas leídas por bloque; controla memoria y velocidad.",
+    ),
+) -> None:
+    settings = _settings()
+    selected_paths = input_paths or sorted(
+        (settings.raw_dir / "stages").glob("*.etapas.csv.gz")
+    )
+    if not selected_paths:
+        raise typer.BadParameter(
+            "No hay CSV.GZ en data/raw/stages. Ejecuta primero: "
+            "python -m redopt.cli download-stages --date AAAA-MM-DD"
+        )
+    try:
+        def show_progress(
+            path: Path,
+            file_records: int,
+            cumulative_records: int,
+        ) -> None:
+            console.print(
+                f"[cyan]OD procesado {path.name}:[/cyan] "
+                f"{file_records:,} registros "
+                f"({cumulative_records:,} acumulados)."
+            )
+
+        result = aggregate_stage_od_files(
+            source_paths=selected_paths,
+            processed_dir=settings.processed_dir,
+            reports_dir=settings.reports_dir,
+            chunk_size=chunk_size,
+            progress_callback=show_progress,
+        )
+    except (StageOdValidationError, OSError, ValueError) as exc:
+        console.print(
+            f"[red]No se pudieron procesar los pares OD:[/red] {exc}"
+        )
+        raise typer.Exit(code=2) from None
+
+    summary = Table(title=f"Pares origen–destino — {result.period}")
+    summary.add_column("Métrica")
+    summary.add_column("Valor", justify="right")
+    summary.add_row(
+        "Abordajes BUS/ZP",
+        _format_number_es(result.bus_zp_expanded_boardings),
+    )
+    summary.add_row(
+        "Cobertura con bajada completa",
+        (
+            _format_number_es(
+                result.complete_alighting_demand_coverage_pct,
+                2,
+            )
+            + "%"
+        ),
+    )
+    summary.add_row(
+        "Cobertura estricta mismo servicio",
+        (
+            _format_number_es(
+                result.strict_demand_coverage_pct,
+                2,
+            )
+            + "%"
+        ),
+    )
+    summary.add_row(
+        "Etapas con cambio de servicio excluidas",
+        f"{result.different_service_records:,}",
+    )
+    summary.add_row(
+        "Bajadas marcadas pero incompletas",
+        f"{result.incomplete_flagged_alighting_records:,}",
+    )
+    summary.add_row("Filas agregadas", f"{result.output_rows:,}")
+    console.print(summary)
+    console.print(
+        "Privacidad: no se leyeron ni persistieron identificadores "
+        "de tarjetas o viajes."
     )
     console.print(f"Parquet: {result.output_path}")
     console.print(f"Reporte: {result.report_path}")
@@ -1261,6 +1366,176 @@ def route_supply_demand(
     console.print(
         f"Fecha de oferta programada: {result.reference_date}"
     )
+    console.print(f"Reporte: {result.report_path}")
+
+
+@app.command("route-load-profile")
+def route_load_profile(
+    route: str = typer.Option(
+        ...,
+        "--route",
+        help="Código comercial del recorrido, por ejemplo B03.",
+    ),
+    direction: int | None = typer.Option(
+        None,
+        "--direction",
+        min=0,
+        max=1,
+        help="Sentido GTFS 0 o 1.",
+    ),
+    day_type: str = typer.Option(
+        "LABORAL",
+        "--day-type",
+        help="LABORAL, SABADO o DOMINGO.",
+    ),
+    period: str = typer.Option(
+        "2026-04",
+        "--period",
+        help="Período AAAA-MM del Parquet OD.",
+    ),
+    reference_date: str = typer.Option(
+        "2026-04-13",
+        "--reference-date",
+        help="Fecha AAAA-MM-DD de oferta y homologación.",
+    ),
+) -> None:
+    settings = _settings()
+    try:
+        selected_reference_date = date.fromisoformat(
+            reference_date.strip()
+        )
+    except ValueError:
+        raise typer.BadParameter(
+            "--reference-date debe usar el formato AAAA-MM-DD."
+        ) from None
+    period_token = period.strip().replace("-", "_")
+    date_token = selected_reference_date.isoformat().replace("-", "_")
+    try:
+        result = build_route_load_profile(
+            od_path=(
+                settings.processed_dir
+                / f"stage_od_{period_token}.parquet"
+            ),
+            stop_crosswalk_path=(
+                settings.processed_dir
+                / f"demand_boardings_{period_token}.parquet"
+            ),
+            crosswalk_path=(
+                settings.processed_dir
+                / f"stage_service_crosswalk_{date_token}.parquet"
+            ),
+            supply_path=(
+                settings.processed_dir
+                / f"operational_supply_{date_token}.parquet"
+            ),
+            trip_sequence_path=(
+                settings.processed_dir / "trip_stop_sequence.parquet"
+            ),
+            route_catalog_path=(
+                settings.processed_dir / "route_catalog.csv"
+            ),
+            processed_dir=settings.processed_dir,
+            reports_dir=settings.reports_dir,
+            route_query=route,
+            day_type=day_type,
+            direction_id=direction,
+            historical_gtfs_dirs=sorted(
+                path
+                for path in (settings.raw_dir / "gtfs_history").glob("*")
+                if path.is_dir()
+            ),
+        )
+    except (LoadProfileError, OSError, ValueError) as exc:
+        console.print(
+            f"[red]No se pudo construir el perfil de carga:[/red] {exc}"
+        )
+        raise typer.Exit(code=2) from None
+
+    summary = Table(
+        title=(
+            f"Perfil de carga {result.route_id} — {result.day_type} — "
+            f"{result.period}"
+        )
+    )
+    summary.add_column("Sentido")
+    summary.add_column("Destino")
+    summary.add_column("GTFS")
+    summary.add_column("Paradas", justify="right")
+    summary.add_column("Viajes OD/día", justify="right")
+    summary.add_column("Mapeados/día", justify="right")
+    summary.add_column("Cobertura", justify="right")
+    for row in result.directions:
+        summary.add_row(
+            str(row["direction_id"]),
+            str(row["destination"]),
+            str(row["gtfs_reference"]),
+            str(row["sequence_stops"]),
+            _format_number_es(row["strict_average_passenger_trips"]),
+            _format_number_es(row["mapped_average_passenger_trips"]),
+            (
+                _format_number_es(
+                    row["sequence_coverage_pct"],
+                    2,
+                )
+                + "%"
+            ),
+        )
+    console.print(summary)
+    console.print(
+        "Cobertura de homologación de paradas: "
+        f"{_format_number_es(result.stop_homology_coverage_pct, 2)}%"
+    )
+    if result.sequence_coverage_pct < 90.0:
+        console.print(
+            "[yellow]Advertencia de calidad: sólo "
+            f"{_format_number_es(result.sequence_coverage_pct, 2)}% "
+            "de la demanda OD sigue el orden de la secuencia GTFS "
+            "seleccionada. Usa este perfil como diagnóstico exploratorio "
+            "hasta revisar variantes o recorridos circulares.[/yellow]"
+        )
+
+    peaks = Table(title="Tramo de mayor carga estimada por período")
+    peaks.add_column("Sentido")
+    peaks.add_column("Período")
+    peaks.add_column("Tramo")
+    peaks.add_column("Pasajeros/día", justify="right")
+    peaks.add_column("Salidas", justify="right")
+    peaks.add_column("Pasajeros/salida", justify="right")
+    peaks.add_column("Carga estimada", justify="right")
+    for direction_row in result.directions:
+        for row in direction_row["peak_periods"]:
+            load_factor = row["estimated_load_factor_pct"]
+            peaks.add_row(
+                str(direction_row["direction_id"]),
+                str(row["period_code"]),
+                (
+                    f"{row['from_stop_id']} -> "
+                    f"{row['to_stop_id']}"
+                ),
+                _format_number_es(
+                    row["average_passenger_crossings_per_day"]
+                ),
+                _format_number_es(row["scheduled_departures"]),
+                _format_optional_number_es(
+                    row["estimated_passengers_per_departure"],
+                    2,
+                ),
+                (
+                    "N/D"
+                    if load_factor is None
+                    else f"{_format_number_es(load_factor, 2)}%"
+                ),
+            )
+    console.print(peaks)
+    console.print(
+        "[yellow]La carga estimada es un promedio por salida programada "
+        "sobre una secuencia GTFS representativa; no es la carga máxima "
+        "observada de un bus individual.[/yellow]"
+    )
+    console.print(
+        "Fechas consideradas: " + ", ".join(result.service_dates)
+    )
+    console.print(f"Parquet: {result.output_path}")
     console.print(f"Reporte: {result.report_path}")
 
 
