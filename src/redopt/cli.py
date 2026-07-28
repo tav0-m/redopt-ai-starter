@@ -261,7 +261,13 @@ def route_destinations(
 @app.command("map-route")
 def map_route(
     route: str = typer.Option(..., help="route_id o nombre corto."),
-    direction: str | None = typer.Option(None, help="Sentido 0 o 1."),
+    direction: str | None = typer.Option(
+        None,
+        help=(
+            "Sentido 0 o 1. Si se omite, muestra todos los "
+            "sentidos disponibles."
+        ),
+    ),
     destination: str | None = typer.Option(
         None,
         help="Destino exacto mostrado por route-destinations.",
@@ -284,6 +290,7 @@ def map_route(
         console.print(f"[red]No se pudo crear el mapa:[/red] {exc}")
         raise typer.Exit(code=2) from None
     console.print(f"[green]Mapa creado:[/green] {output}")
+    console.print(f'Para abrirlo: Start-Process "{output}"')
 
 
 @app.command("process-demand")

@@ -105,6 +105,11 @@ y su participación porcentual dentro de cada sentido.
 python -m redopt.cli map-route --route 210
 ```
 
+Sin `--direction`, el mapa incluye todos los sentidos disponibles. Cada uno se
+diferencia por color y estilo: el sentido 0 usa una línea azul continua y el
+sentido 1 una línea naranja segmentada. El trazado incorpora un doble contorno
+para mantenerse visible sobre las calles y flechas que muestran el avance.
+
 Con sentido específico:
 
 ```powershell
@@ -120,7 +125,21 @@ python -m redopt.cli map-route --route L1 --direction 1 --destination "San Pablo
 Consulta primero los destinos exactos con `route-destinations`. Cuando se
 especifica un destino, el nombre del HTML también lo identifica.
 
-El mapa se guarda en `reports/maps/`.
+El panel del mapa muestra el inicio, el término, el destino, la cantidad de
+paradas y la participación del patrón representado. Los marcadores `I` y `T`
+identifican inicio y término; las capas permiten ocultar sentidos o paradas y
+el control de pantalla completa facilita la inspección.
+
+El patrón mostrado es el más frecuente dentro de cada sentido, no simplemente
+el viaje más largo. Esto evita presentar como recorrido principal una variante
+excepcional.
+
+El mapa se guarda en `reports/maps/`. Para abrir, por ejemplo, el mapa completo
+del 506:
+
+```powershell
+Start-Process ".\reports\maps\route_506_all_directions.html"
+```
 
 ## 7. Procesar demanda por parada y media hora
 
