@@ -56,6 +56,10 @@ from redopt.processing.operations_supply import (
     OperationalSupplyError,
     build_operational_supply,
 )
+from redopt.validation.project_status import (
+    ProjectStatusError,
+    build_project_status,
+)
 from redopt.visualization.maps import create_route_map
 
 app = typer.Typer(help="Herramientas de RedOpt AI.")
@@ -154,6 +158,96 @@ def _destination_display_frame(frame: pd.DataFrame) -> pd.DataFrame:
             "is_primary_destination": "Principal",
         }
     )
+
+
+@app.command("project-status")
+def project_status(
+    period: str = typer.Option(
+        "2026-04",
+        "--period",
+        help="Período de demanda en formato AAAA-MM.",
+    ),
+    reference_date: str = typer.Option(
+        "2026-04-13",
+        "--reference-date",
+        help="Fecha de oferta y homologación en formato AAAA-MM-DD.",
+    ),
+    day_type: str = typer.Option(
+        "LABORAL",
+        "--day-type",
+        help="LABORAL, SABADO o DOMINGO.",
+    ),
+    profile_route: str | None = typer.Option(
+        None,
+        "--profile-route",
+        help=(
+            "Recorrido cuyo perfil de carga y mapa también se "
+            "validarán, por ejemplo 506."
+        ),
+    ),
+) -> None:
+    settings = _settings()
+    try:
+        result = build_project_status(
+            project_root=settings.project_root,
+            data_dir=settings.data_dir,
+            reports_dir=settings.reports_dir,
+            period=period,
+            reference_date=reference_date,
+            day_type=day_type,
+            profile_route=profile_route,
+        )
+    except (ProjectStatusError, OSError, ValueError) as exc:
+        console.print(
+            f"[red]No se pudo revisar el proyecto:[/red] {exc}"
+        )
+        raise typer.Exit(code=2) from None
+
+    status_styles = {
+        "PASS": "green",
+        "WARN": "yellow",
+        "FAIL": "red",
+    }
+    table = Table(
+        title=(
+            f"Estado integral — {result.period} — "
+            f"{result.reference_date} — {result.day_type}"
+        )
+    )
+    table.add_column("Estado", no_wrap=True)
+    table.add_column("Área", no_wrap=True)
+    table.add_column("Control")
+    table.add_column("Resultado")
+    for check in result.checks:
+        status = str(check["status"])
+        style = status_styles.get(status, "white")
+        table.add_row(
+            f"[{style}]{status}[/{style}]",
+            str(check["category"]),
+            str(check["key"]),
+            str(check["message"]),
+        )
+    console.print(table)
+    console.print(
+        f"PASS: {result.passed_checks} | "
+        f"WARN: {result.warning_checks} | "
+        f"FAIL: {result.failed_checks}"
+    )
+    console.print(f"Reporte: {result.report_path}")
+    if result.overall_status == "FAIL":
+        console.print(
+            "[red]Estado general: FAIL. Corrige los controles críticos "
+            "antes de continuar.[/red]"
+        )
+        raise typer.Exit(code=2)
+    if result.overall_status == "WARN":
+        console.print(
+            "[yellow]Estado general: WARN. El pipeline es utilizable, "
+            "pero las excepciones deben auditarse antes de tomar "
+            "decisiones operacionales.[/yellow]"
+        )
+    else:
+        console.print("[green]Estado general: PASS.[/green]")
 
 
 @app.command("list-routes")

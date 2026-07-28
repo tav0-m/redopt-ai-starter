@@ -57,13 +57,13 @@ Set-ExecutionPolicy -Scope Process -ExecutionPolicy Bypass
 .venv\Scripts\Activate.ps1
 ```
 
-## 3. Ejecutar el pipeline completo
+## 3. Ejecutar el pipeline base GTFS
 
 ```powershell
 python run_pipeline.py
 ```
 
-El pipeline:
+Este comando procesa exclusivamente la base GTFS:
 
 1. descarga el ZIP oficial;
 2. extrae los archivos GTFS;
@@ -71,6 +71,10 @@ El pipeline:
 4. construye tablas procesadas y calcula distancias usando `shapes.txt`;
 5. identifica destinos principales y variantes por sentido;
 6. genera el catálogo de servicios.
+
+La demanda, la Tabla de Etapas, la oferta operacional y los KPIs se procesan
+con los comandos especializados descritos más adelante. Usa `project-status`
+para comprobar el estado integral sin reprocesar las fuentes pesadas.
 
 ## 4. Ver recorridos disponibles
 
@@ -425,7 +429,30 @@ reports/route_load_profile_AAAA_MM_recorrido_tipo_dia.json
 reports/maps/*.html
 ```
 
-## 18. Criterios de éxito
+## 18. Chequear el estado integral
+
+Después de generar los artefactos, ejecuta:
+
+```powershell
+python -m redopt.cli project-status --period 2026-04 --reference-date 2026-04-13 --day-type LABORAL --profile-route 506
+```
+
+El comando no vuelve a leer los CSV de etapas. Comprueba archivos, reportes,
+alineación temporal, privacidad, coberturas, balances, vigencia de
+dependencias, perfil de carga y mapa. Los resultados posibles son:
+
+- `PASS`: control aprobado.
+- `WARN`: el proyecto es utilizable, pero existe una excepción que debe
+  auditarse antes de tomar decisiones.
+- `FAIL`: falta un artefacto o no se cumple un contrato crítico.
+
+También guarda un reporte reproducible en:
+
+```text
+reports/project_status_AAAA_MM_AAAA_MM_DD_tipo_dia.json
+```
+
+## 19. Criterios de éxito
 
 - Cero errores críticos en la validación.
 - Catálogo de recorridos generado.
@@ -442,7 +469,7 @@ reports/maps/*.html
 - Perfil de carga con balance final cero y cobertura de secuencia explícita.
 - Resultados reproducibles desde cero.
 
-## 19. Siguiente etapa
+## 20. Siguiente etapa
 
 Auditar y modelar de forma explícita variantes y recorridos circulares para
 elevar la cobertura de secuencia sin asignaciones artificiales. Después se

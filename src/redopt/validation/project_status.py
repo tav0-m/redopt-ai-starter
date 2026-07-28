@@ -1,0 +1,881 @@
+from __future__ import annotations
+
+import json
+import re
+from dataclasses import asdict, dataclass
+from datetime import UTC, date, datetime
+from pathlib import Path
+
+
+MIN_BUS_GTFS_COVERAGE_PCT = 98.0
+MIN_OD_STRICT_COVERAGE_PCT = 90.0
+MIN_OPERATIONAL_DEMAND_COVERAGE_PCT = 98.0
+MIN_NETWORK_MAPPING_COVERAGE_PCT = 98.0
+MIN_HIGH_CONFIDENCE_DEMAND_SHARE_PCT = 95.0
+MIN_ACTIVE_GTFS_DIRECTION_COVERAGE_PCT = 98.0
+MIN_STOP_HOMOLOGY_COVERAGE_PCT = 98.0
+MIN_SEQUENCE_COVERAGE_PCT = 90.0
+MAX_BALANCE_ERROR = 1e-9
+VALID_DAY_TYPES = {"LABORAL", "SABADO", "DOMINGO"}
+
+
+class ProjectStatusError(ValueError):
+    """Indica que no es posible construir el control integral."""
+
+
+@dataclass(frozen=True)
+class ProjectCheck:
+    key: str
+    category: str
+    status: str
+    message: str
+    actual: object | None = None
+    expected: object | None = None
+
+
+@dataclass(frozen=True)
+class ProjectStatusResult:
+    generated_at_utc: str
+    project_root: str
+    period: str
+    reference_date: str
+    day_type: str
+    profile_route: str | None
+    overall_status: str
+    passed_checks: int
+    warning_checks: int
+    failed_checks: int
+    report_path: str
+    checks: list[dict[str, object]]
+
+
+class _Checks:
+    def __init__(self) -> None:
+        self.rows: list[ProjectCheck] = []
+
+    def add(
+        self,
+        key: str,
+        category: str,
+        status: str,
+        message: str,
+        *,
+        actual: object | None = None,
+        expected: object | None = None,
+    ) -> None:
+        self.rows.append(
+            ProjectCheck(
+                key=key,
+                category=category,
+                status=status,
+                message=message,
+                actual=actual,
+                expected=expected,
+            )
+        )
+
+    def file(
+        self,
+        key: str,
+        category: str,
+        path: Path,
+        label: str,
+        *,
+        required: bool = True,
+    ) -> bool:
+        exists = path.is_file()
+        if exists:
+            self.add(
+                key,
+                category,
+                "PASS",
+                f"{label}: {path.name}",
+                actual=str(path),
+                expected="archivo existente",
+            )
+            return True
+        self.add(
+            key,
+            category,
+            "FAIL" if required else "WARN",
+            f"No existe {label}: {path}",
+            actual=None,
+            expected=str(path),
+        )
+        return False
+
+    def metric_minimum(
+        self,
+        key: str,
+        category: str,
+        report: dict[str, object],
+        field: str,
+        label: str,
+        minimum: float,
+        *,
+        low_status: str = "FAIL",
+    ) -> None:
+        raw_value = report.get(field)
+        try:
+            value = float(raw_value)
+        except (TypeError, ValueError):
+            self.add(
+                key,
+                category,
+                "FAIL",
+                f"{label}: campo ausente o no numérico ({field}).",
+                actual=raw_value,
+                expected=f">= {minimum}",
+            )
+            return
+        status = "PASS" if value >= minimum else low_status
+        comparator = "cumple" if status == "PASS" else "no cumple"
+        self.add(
+            key,
+            category,
+            status,
+            f"{label}: {value:.4f}% ({comparator}).",
+            actual=round(value, 4),
+            expected=f">= {minimum:.4f}%",
+        )
+
+    def metric_maximum(
+        self,
+        key: str,
+        category: str,
+        report: dict[str, object],
+        field: str,
+        label: str,
+        maximum: float,
+        *,
+        high_status: str = "FAIL",
+    ) -> None:
+        raw_value = report.get(field)
+        try:
+            value = abs(float(raw_value))
+        except (TypeError, ValueError):
+            self.add(
+                key,
+                category,
+                "FAIL",
+                f"{label}: campo ausente o no numérico ({field}).",
+                actual=raw_value,
+                expected=f"<= {maximum}",
+            )
+            return
+        status = "PASS" if value <= maximum else high_status
+        comparator = "cumple" if status == "PASS" else "no cumple"
+        self.add(
+            key,
+            category,
+            status,
+            f"{label}: {value:.12g} ({comparator}).",
+            actual=value,
+            expected=f"<= {maximum:.12g}",
+        )
+
+
+def _safe_token(value: str) -> str:
+    cleaned = re.sub(r"[^A-Za-z0-9_-]+", "_", value.strip())
+    return cleaned[:100] or "route"
+
+
+def _load_json(
+    path: Path,
+    checks: _Checks,
+    *,
+    key: str,
+    label: str,
+) -> dict[str, object]:
+    if not checks.file(key, "reportes", path, label):
+        return {}
+    try:
+        loaded = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeError, json.JSONDecodeError) as exc:
+        checks.add(
+            f"{key}.json",
+            "reportes",
+            "FAIL",
+            f"{label} no contiene JSON válido: {exc}",
+        )
+        return {}
+    if not isinstance(loaded, dict):
+        checks.add(
+            f"{key}.schema",
+            "reportes",
+            "FAIL",
+            f"{label} debe contener un objeto JSON.",
+        )
+        return {}
+    return loaded
+
+
+def _check_exact_value(
+    checks: _Checks,
+    *,
+    key: str,
+    category: str,
+    report: dict[str, object],
+    field: str,
+    expected: str,
+    label: str,
+) -> None:
+    actual = report.get(field)
+    status = "PASS" if str(actual) == expected else "FAIL"
+    checks.add(
+        key,
+        category,
+        status,
+        (
+            f"{label}: {actual}."
+            if status == "PASS"
+            else f"{label}: {actual}; se esperaba {expected}."
+        ),
+        actual=actual,
+        expected=expected,
+    )
+
+
+def _check_privacy(
+    checks: _Checks,
+    *,
+    key: str,
+    report: dict[str, object],
+    label: str,
+) -> None:
+    persisted = report.get("sensitive_columns_persisted")
+    if persisted == []:
+        checks.add(
+            key,
+            "privacidad",
+            "PASS",
+            f"{label}: no persiste identificadores sensibles.",
+            actual=[],
+            expected=[],
+        )
+        return
+    checks.add(
+        key,
+        "privacidad",
+        "FAIL",
+        f"{label}: se informan columnas sensibles persistidas.",
+        actual=persisted,
+        expected=[],
+    )
+
+
+def _check_freshness(
+    checks: _Checks,
+    *,
+    key: str,
+    output_path: Path,
+    dependencies: list[Path],
+    label: str,
+) -> None:
+    if not output_path.exists():
+        return
+    existing_dependencies = [
+        path for path in dependencies if path.exists()
+    ]
+    if len(existing_dependencies) != len(dependencies):
+        return
+    newest_dependency = max(
+        existing_dependencies,
+        key=lambda path: path.stat().st_mtime,
+    )
+    if output_path.stat().st_mtime + 1 >= newest_dependency.stat().st_mtime:
+        checks.add(
+            key,
+            "vigencia",
+            "PASS",
+            f"{label} es posterior a sus dependencias.",
+            actual=output_path.name,
+            expected=f">= {newest_dependency.name}",
+        )
+        return
+    checks.add(
+        key,
+        "vigencia",
+        "WARN",
+        (
+            f"{label} es anterior a {newest_dependency.name}; "
+            "conviene regenerarlo."
+        ),
+        actual=output_path.name,
+        expected=f">= {newest_dependency.name}",
+    )
+
+
+def _check_network_exceptions(
+    checks: _Checks,
+    report: dict[str, object],
+) -> None:
+    for field, key, label in (
+        (
+            "demand_without_supply_rows",
+            "network.demand_without_supply",
+            "filas con demanda sin salidas programadas",
+        ),
+        (
+            "supply_without_observed_demand_rows",
+            "network.supply_without_demand",
+            "filas con oferta sin demanda observada",
+        ),
+    ):
+        raw_value = report.get(field)
+        try:
+            value = int(raw_value)
+        except (TypeError, ValueError):
+            checks.add(
+                key,
+                "excepciones",
+                "FAIL",
+                f"No se pudo leer {label}.",
+                actual=raw_value,
+                expected="entero >= 0",
+            )
+            continue
+        checks.add(
+            key,
+            "excepciones",
+            "PASS" if value == 0 else "WARN",
+            (
+                f"No hay {label}."
+                if value == 0
+                else f"Hay {value} {label}; requieren auditoría."
+            ),
+            actual=value,
+            expected=0,
+        )
+
+
+def build_project_status(
+    *,
+    project_root: Path,
+    data_dir: Path,
+    reports_dir: Path,
+    period: str,
+    reference_date: str,
+    day_type: str,
+    profile_route: str | None = None,
+) -> ProjectStatusResult:
+    """Construye un control integral sin reprocesar las fuentes pesadas."""
+    if not re.fullmatch(r"\d{4}-\d{2}", period.strip()):
+        raise ProjectStatusError("period debe usar el formato AAAA-MM.")
+    try:
+        date.fromisoformat(reference_date.strip())
+    except ValueError:
+        raise ProjectStatusError(
+            "reference_date debe usar el formato AAAA-MM-DD."
+        ) from None
+    selected_day_type = day_type.strip().upper()
+    if selected_day_type not in VALID_DAY_TYPES:
+        raise ProjectStatusError(
+            "day_type debe ser LABORAL, SABADO o DOMINGO."
+        )
+
+    selected_period = period.strip()
+    selected_reference_date = reference_date.strip()
+    period_token = selected_period.replace("-", "_")
+    date_token = selected_reference_date.replace("-", "_")
+    day_token = selected_day_type.lower()
+    raw_dir = data_dir / "raw"
+    processed_dir = data_dir / "processed"
+    checks = _Checks()
+
+    gtfs_dir = raw_dir / "gtfs"
+    for filename in (
+        "routes.txt",
+        "trips.txt",
+        "stops.txt",
+        "stop_times.txt",
+    ):
+        checks.file(
+            f"gtfs.{filename}",
+            "fuentes",
+            gtfs_dir / filename,
+            f"GTFS {filename}",
+        )
+
+    route_catalog_path = processed_dir / "route_catalog.csv"
+    destinations_path = (
+        processed_dir / "route_direction_destinations.csv"
+    )
+    route_summary_path = processed_dir / "route_summary.csv"
+    trip_sequence_path = (
+        processed_dir / "trip_stop_sequence.parquet"
+    )
+    demand_path = (
+        processed_dir / f"demand_boardings_{period_token}.parquet"
+    )
+    stage_path = (
+        processed_dir / f"stage_boardings_{period_token}.parquet"
+    )
+    od_path = processed_dir / f"stage_od_{period_token}.parquet"
+    crosswalk_path = (
+        processed_dir
+        / f"stage_service_crosswalk_{date_token}.parquet"
+    )
+    supply_path = (
+        processed_dir / f"operational_supply_{date_token}.parquet"
+    )
+    network_path = (
+        processed_dir
+        / (
+            f"network_kpis_{period_token}_{date_token}_"
+            f"{day_token}.parquet"
+        )
+    )
+    for key, path, label in (
+        ("processed.route_catalog", route_catalog_path, "catálogo de rutas"),
+        ("processed.destinations", destinations_path, "destinos"),
+        ("processed.route_summary", route_summary_path, "resumen de rutas"),
+        (
+            "processed.trip_sequence",
+            trip_sequence_path,
+            "secuencia de paradas",
+        ),
+        ("processed.demand", demand_path, "demanda agregada"),
+        ("processed.stages", stage_path, "etapas agregadas"),
+        ("processed.od", od_path, "pares OD"),
+        (
+            "processed.crosswalk",
+            crosswalk_path,
+            "homologación de servicios",
+        ),
+        ("processed.supply", supply_path, "oferta operacional"),
+        ("processed.network", network_path, "KPIs de red"),
+    ):
+        checks.file(key, "procesados", path, label)
+
+    gtfs_report_path = reports_dir / "data_quality_report.json"
+    demand_report_path = reports_dir / "demand_quality_report.json"
+    stage_report_path = (
+        reports_dir / f"stage_quality_report_{period_token}.json"
+    )
+    od_report_path = (
+        reports_dir / f"stage_od_quality_{period_token}.json"
+    )
+    crosswalk_report_path = (
+        reports_dir
+        / f"stage_service_crosswalk_{date_token}.json"
+    )
+    supply_report_path = (
+        reports_dir / f"operational_supply_{date_token}.json"
+    )
+    network_report_path = (
+        reports_dir
+        / (
+            f"network_kpis_{period_token}_{date_token}_"
+            f"{day_token}.json"
+        )
+    )
+    gtfs_report = _load_json(
+        gtfs_report_path,
+        checks,
+        key="report.gtfs",
+        label="reporte GTFS",
+    )
+    demand_report = _load_json(
+        demand_report_path,
+        checks,
+        key="report.demand",
+        label="reporte de demanda",
+    )
+    stage_report = _load_json(
+        stage_report_path,
+        checks,
+        key="report.stages",
+        label="reporte de etapas",
+    )
+    od_report = _load_json(
+        od_report_path,
+        checks,
+        key="report.od",
+        label="reporte OD",
+    )
+    crosswalk_report = _load_json(
+        crosswalk_report_path,
+        checks,
+        key="report.crosswalk",
+        label="reporte de homologación",
+    )
+    supply_report = _load_json(
+        supply_report_path,
+        checks,
+        key="report.supply",
+        label="reporte de oferta",
+    )
+    network_report = _load_json(
+        network_report_path,
+        checks,
+        key="report.network",
+        label="reporte de KPIs de red",
+    )
+
+    if gtfs_report:
+        critical_errors = gtfs_report.get("critical_errors")
+        warnings = gtfs_report.get("warnings")
+        gtfs_passed = (
+            gtfs_report.get("status") == "passed"
+            and critical_errors == []
+        )
+        checks.add(
+            "quality.gtfs",
+            "calidad",
+            "PASS" if gtfs_passed else "FAIL",
+            (
+                "GTFS aprobado sin errores críticos."
+                if gtfs_passed
+                else "GTFS no está aprobado o contiene errores críticos."
+            ),
+            actual={
+                "status": gtfs_report.get("status"),
+                "critical_errors": critical_errors,
+                "warnings": warnings,
+            },
+            expected={
+                "status": "passed",
+                "critical_errors": [],
+            },
+        )
+
+    if demand_report:
+        _check_exact_value(
+            checks,
+            key="alignment.demand_period",
+            category="alineación",
+            report=demand_report,
+            field="period",
+            expected=selected_period,
+            label="Período de demanda",
+        )
+        checks.metric_minimum(
+            "quality.bus_gtfs_coverage",
+            "calidad",
+            demand_report,
+            "bus_demand_coverage_pct",
+            "Cobertura de demanda BUS homologada",
+            MIN_BUS_GTFS_COVERAGE_PCT,
+        )
+
+    if stage_report:
+        _check_exact_value(
+            checks,
+            key="alignment.stage_period",
+            category="alineación",
+            report=stage_report,
+            field="period",
+            expected=selected_period,
+            label="Período de etapas",
+        )
+        _check_privacy(
+            checks,
+            key="privacy.stages",
+            report=stage_report,
+            label="Etapas agregadas",
+        )
+
+    if od_report:
+        _check_exact_value(
+            checks,
+            key="alignment.od_period",
+            category="alineación",
+            report=od_report,
+            field="period",
+            expected=selected_period,
+            label="Período OD",
+        )
+        _check_privacy(
+            checks,
+            key="privacy.od",
+            report=od_report,
+            label="Pares OD",
+        )
+        checks.metric_minimum(
+            "quality.od_strict_coverage",
+            "calidad",
+            od_report,
+            "strict_demand_coverage_pct",
+            "Cobertura OD estricta",
+            MIN_OD_STRICT_COVERAGE_PCT,
+        )
+
+    if crosswalk_report:
+        _check_exact_value(
+            checks,
+            key="alignment.crosswalk_period",
+            category="alineación",
+            report=crosswalk_report,
+            field="period",
+            expected=selected_period,
+            label="Período de homologación",
+        )
+        _check_exact_value(
+            checks,
+            key="alignment.crosswalk_date",
+            category="alineación",
+            report=crosswalk_report,
+            field="reference_date",
+            expected=selected_reference_date,
+            label="Fecha de homologación",
+        )
+        checks.metric_minimum(
+            "quality.operational_mapping",
+            "calidad",
+            crosswalk_report,
+            "operations_demand_coverage_pct",
+            "Cobertura operacional de demanda",
+            MIN_OPERATIONAL_DEMAND_COVERAGE_PCT,
+        )
+
+    if supply_report:
+        _check_exact_value(
+            checks,
+            key="alignment.supply_date",
+            category="alineación",
+            report=supply_report,
+            field="reference_date",
+            expected=selected_reference_date,
+            label="Fecha de oferta",
+        )
+        checks.metric_maximum(
+            "quality.supply_balance",
+            "calidad",
+            supply_report,
+            "maximum_departure_balance_error",
+            "Error máximo de balance de salidas",
+            MAX_BALANCE_ERROR,
+        )
+
+    if network_report:
+        for field, expected, key, label in (
+            (
+                "period",
+                selected_period,
+                "alignment.network_period",
+                "Período de KPIs",
+            ),
+            (
+                "reference_date",
+                selected_reference_date,
+                "alignment.network_date",
+                "Fecha de KPIs",
+            ),
+            (
+                "day_type",
+                selected_day_type,
+                "alignment.network_day",
+                "Tipo de día de KPIs",
+            ),
+        ):
+            _check_exact_value(
+                checks,
+                key=key,
+                category="alineación",
+                report=network_report,
+                field=field,
+                expected=expected,
+                label=label,
+            )
+        checks.metric_minimum(
+            "quality.network_mapping",
+            "calidad",
+            network_report,
+            "demand_mapping_coverage_pct",
+            "Cobertura de demanda en KPIs",
+            MIN_NETWORK_MAPPING_COVERAGE_PCT,
+        )
+        checks.metric_minimum(
+            "quality.high_confidence_share",
+            "calidad",
+            network_report,
+            "high_confidence_share_of_mapped_demand_pct",
+            "Demanda homologada con alta confianza",
+            MIN_HIGH_CONFIDENCE_DEMAND_SHARE_PCT,
+        )
+        checks.metric_minimum(
+            "quality.active_gtfs_directions",
+            "calidad",
+            network_report,
+            "active_current_gtfs_direction_coverage_pct",
+            "Cobertura de sentidos activos en GTFS",
+            MIN_ACTIVE_GTFS_DIRECTION_COVERAGE_PCT,
+        )
+        _check_network_exceptions(checks, network_report)
+
+    _check_freshness(
+        checks,
+        key="freshness.network",
+        output_path=network_path,
+        dependencies=[stage_path, crosswalk_path, supply_path],
+        label="KPIs de red",
+    )
+
+    selected_profile_route = (
+        profile_route.strip() if profile_route else None
+    )
+    if selected_profile_route:
+        route_token = _safe_token(selected_profile_route)
+        profile_path = (
+            processed_dir
+            / (
+                f"route_load_profile_{period_token}_{route_token}_"
+                f"{day_token}.parquet"
+            )
+        )
+        profile_report_path = (
+            reports_dir
+            / (
+                f"route_load_profile_{period_token}_{route_token}_"
+                f"{day_token}.json"
+            )
+        )
+        checks.file(
+            "processed.profile",
+            "procesados",
+            profile_path,
+            f"perfil de carga {selected_profile_route}",
+        )
+        profile_report = _load_json(
+            profile_report_path,
+            checks,
+            key="report.profile",
+            label=f"reporte de perfil {selected_profile_route}",
+        )
+        if profile_report:
+            _check_exact_value(
+                checks,
+                key="alignment.profile_route",
+                category="alineación",
+                report=profile_report,
+                field="route_id",
+                expected=selected_profile_route,
+                label="Recorrido del perfil",
+            )
+            checks.metric_minimum(
+                "quality.stop_homology",
+                "calidad",
+                profile_report,
+                "stop_homology_coverage_pct",
+                "Cobertura de homologación de paradas",
+                MIN_STOP_HOMOLOGY_COVERAGE_PCT,
+            )
+            checks.metric_minimum(
+                "quality.sequence_coverage",
+                "calidad",
+                profile_report,
+                "sequence_coverage_pct",
+                "Cobertura de secuencia del perfil",
+                MIN_SEQUENCE_COVERAGE_PCT,
+                low_status="WARN",
+            )
+            checks.metric_maximum(
+                "quality.profile_balance",
+                "calidad",
+                profile_report,
+                "maximum_balance_error",
+                "Error de balance del perfil",
+                MAX_BALANCE_ERROR,
+            )
+        _check_freshness(
+            checks,
+            key="freshness.profile",
+            output_path=profile_path,
+            dependencies=[
+                od_path,
+                demand_path,
+                crosswalk_path,
+                supply_path,
+                trip_sequence_path,
+            ],
+            label=f"Perfil de carga {selected_profile_route}",
+        )
+        map_candidates = sorted(
+            (reports_dir / "maps").glob(
+                f"route_{route_token}_*.html"
+            )
+        )
+        checks.add(
+            "map.profile_route",
+            "visualización",
+            "PASS" if map_candidates else "WARN",
+            (
+                f"Hay {len(map_candidates)} mapa(s) de "
+                f"{selected_profile_route}."
+                if map_candidates
+                else (
+                    f"No existe un mapa de {selected_profile_route}; "
+                    "ejecuta map-route."
+                )
+            ),
+            actual=[str(path) for path in map_candidates],
+            expected="al menos un mapa HTML",
+        )
+
+    if (raw_dir / "gtfs_extracted").exists() and gtfs_dir.exists():
+        checks.add(
+            "efficiency.duplicate_gtfs_tree",
+            "eficiencia",
+            "WARN",
+            (
+                "Existen gtfs/ y gtfs_extracted/; conservan una copia "
+                "duplicada del feed."
+            ),
+            actual=[
+                str(gtfs_dir),
+                str(raw_dir / "gtfs_extracted"),
+            ],
+            expected="una sola copia canónica",
+        )
+    if "onedrive" in str(data_dir).casefold():
+        checks.add(
+            "efficiency.onedrive_data",
+            "eficiencia",
+            "WARN",
+            (
+                "Los datos pesados están dentro de OneDrive; la "
+                "sincronización puede aumentar tiempos y bloqueos."
+            ),
+            actual=str(data_dir),
+            expected="directorio local no sincronizado",
+        )
+
+    counts = {
+        status: sum(row.status == status for row in checks.rows)
+        for status in ("PASS", "WARN", "FAIL")
+    }
+    overall_status = (
+        "FAIL"
+        if counts["FAIL"]
+        else "WARN"
+        if counts["WARN"]
+        else "PASS"
+    )
+    reports_dir.mkdir(parents=True, exist_ok=True)
+    report_path = (
+        reports_dir
+        / (
+            f"project_status_{period_token}_{date_token}_"
+            f"{day_token}.json"
+        )
+    )
+    result = ProjectStatusResult(
+        generated_at_utc=datetime.now(UTC).isoformat(),
+        project_root=str(project_root.resolve()),
+        period=selected_period,
+        reference_date=selected_reference_date,
+        day_type=selected_day_type,
+        profile_route=selected_profile_route,
+        overall_status=overall_status,
+        passed_checks=counts["PASS"],
+        warning_checks=counts["WARN"],
+        failed_checks=counts["FAIL"],
+        report_path=str(report_path),
+        checks=[asdict(row) for row in checks.rows],
+    )
+    report_path.write_text(
+        json.dumps(asdict(result), ensure_ascii=False, indent=2),
+        encoding="utf-8",
+    )
+    return result

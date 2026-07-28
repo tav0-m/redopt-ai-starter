@@ -1,0 +1,209 @@
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+from redopt.validation.project_status import build_project_status
+
+
+def _write_json(path: Path, payload: dict[str, object]) -> None:
+    path.write_text(
+        json.dumps(payload, ensure_ascii=False),
+        encoding="utf-8",
+    )
+
+
+def _write_healthy_project(path: Path) -> tuple[Path, Path]:
+    data_dir = path / "data"
+    raw_gtfs = data_dir / "raw" / "gtfs"
+    processed = data_dir / "processed"
+    reports = path / "reports"
+    raw_gtfs.mkdir(parents=True)
+    processed.mkdir(parents=True)
+    reports.mkdir()
+
+    for filename in (
+        "routes.txt",
+        "trips.txt",
+        "stops.txt",
+        "stop_times.txt",
+    ):
+        (raw_gtfs / filename).write_text("test", encoding="utf-8")
+
+    for filename in (
+        "route_catalog.csv",
+        "route_direction_destinations.csv",
+        "route_summary.csv",
+        "trip_stop_sequence.parquet",
+        "demand_boardings_2026_04.parquet",
+        "stage_boardings_2026_04.parquet",
+        "stage_od_2026_04.parquet",
+        "stage_service_crosswalk_2026_04_13.parquet",
+        "operational_supply_2026_04_13.parquet",
+        "network_kpis_2026_04_2026_04_13_laboral.parquet",
+    ):
+        (processed / filename).write_bytes(b"test")
+
+    _write_json(
+        reports / "data_quality_report.json",
+        {
+            "status": "passed",
+            "critical_errors": [],
+            "warnings": [],
+        },
+    )
+    _write_json(
+        reports / "demand_quality_report.json",
+        {
+            "period": "2026-04",
+            "bus_demand_coverage_pct": 99.9,
+        },
+    )
+    _write_json(
+        reports / "stage_quality_report_2026_04.json",
+        {
+            "period": "2026-04",
+            "sensitive_columns_persisted": [],
+        },
+    )
+    _write_json(
+        reports / "stage_od_quality_2026_04.json",
+        {
+            "period": "2026-04",
+            "sensitive_columns_persisted": [],
+            "strict_demand_coverage_pct": 93.0,
+        },
+    )
+    _write_json(
+        reports / "stage_service_crosswalk_2026_04_13.json",
+        {
+            "period": "2026-04",
+            "reference_date": "2026-04-13",
+            "operations_demand_coverage_pct": 99.0,
+        },
+    )
+    _write_json(
+        reports / "operational_supply_2026_04_13.json",
+        {
+            "reference_date": "2026-04-13",
+            "maximum_departure_balance_error": 0.0,
+        },
+    )
+    _write_json(
+        reports / "network_kpis_2026_04_2026_04_13_laboral.json",
+        {
+            "period": "2026-04",
+            "reference_date": "2026-04-13",
+            "day_type": "LABORAL",
+            "demand_mapping_coverage_pct": 99.0,
+            "high_confidence_share_of_mapped_demand_pct": 98.0,
+            "active_current_gtfs_direction_coverage_pct": 99.0,
+            "demand_without_supply_rows": 0,
+            "supply_without_observed_demand_rows": 0,
+        },
+    )
+    return data_dir, reports
+
+
+def test_project_status_passes_all_critical_controls(
+    workspace_tmp_path: Path,
+) -> None:
+    data_dir, reports_dir = _write_healthy_project(
+        workspace_tmp_path
+    )
+
+    result = build_project_status(
+        project_root=workspace_tmp_path,
+        data_dir=data_dir,
+        reports_dir=reports_dir,
+        period="2026-04",
+        reference_date="2026-04-13",
+        day_type="laboral",
+    )
+
+    assert result.failed_checks == 0
+    assert result.passed_checks > 30
+    assert Path(result.report_path).exists()
+    assert not [
+        check
+        for check in result.checks
+        if check["status"] == "FAIL"
+    ]
+
+
+def test_project_status_fails_when_required_artifact_is_missing(
+    workspace_tmp_path: Path,
+) -> None:
+    data_dir, reports_dir = _write_healthy_project(
+        workspace_tmp_path
+    )
+    (
+        data_dir
+        / "processed"
+        / "stage_od_2026_04.parquet"
+    ).unlink()
+
+    result = build_project_status(
+        project_root=workspace_tmp_path,
+        data_dir=data_dir,
+        reports_dir=reports_dir,
+        period="2026-04",
+        reference_date="2026-04-13",
+        day_type="LABORAL",
+    )
+
+    assert result.overall_status == "FAIL"
+    assert result.failed_checks == 1
+    failed_keys = {
+        check["key"]
+        for check in result.checks
+        if check["status"] == "FAIL"
+    }
+    assert failed_keys == {"processed.od"}
+
+
+def test_project_status_warns_for_low_route_sequence_coverage(
+    workspace_tmp_path: Path,
+) -> None:
+    data_dir, reports_dir = _write_healthy_project(
+        workspace_tmp_path
+    )
+    processed = data_dir / "processed"
+    profile_path = (
+        processed
+        / "route_load_profile_2026_04_B03_laboral.parquet"
+    )
+    profile_path.write_bytes(b"test")
+    _write_json(
+        reports_dir / "route_load_profile_2026_04_B03_laboral.json",
+        {
+            "route_id": "B03",
+            "stop_homology_coverage_pct": 100.0,
+            "sequence_coverage_pct": 75.6,
+            "maximum_balance_error": 0.0,
+        },
+    )
+    maps_dir = reports_dir / "maps"
+    maps_dir.mkdir()
+    (maps_dir / "route_B03_direction_0.html").write_text(
+        "map",
+        encoding="utf-8",
+    )
+
+    result = build_project_status(
+        project_root=workspace_tmp_path,
+        data_dir=data_dir,
+        reports_dir=reports_dir,
+        period="2026-04",
+        reference_date="2026-04-13",
+        day_type="LABORAL",
+        profile_route="B03",
+    )
+
+    sequence_check = next(
+        check
+        for check in result.checks
+        if check["key"] == "quality.sequence_coverage"
+    )
+    assert sequence_check["status"] == "WARN"
+    assert result.failed_checks == 0

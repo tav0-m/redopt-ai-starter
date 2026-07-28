@@ -15,7 +15,9 @@ from redopt.validation.gtfs import validate_gtfs
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Ejecuta el Sprint 1 de RedOpt AI.")
+    parser = argparse.ArgumentParser(
+        description="Ejecuta el pipeline base GTFS de RedOpt AI."
+    )
     parser.add_argument(
         "--force-download",
         action="store_true",
@@ -54,7 +56,10 @@ def main() -> None:
     outputs = build_network_tables(gtfs_dir, settings.processed_dir)
     print(f"      Tiempo: {perf_counter() - stage_started:.2f} s")
 
-    print(f"\nSprint 1 completado en {perf_counter() - pipeline_started:.2f} s.")
+    print(
+        "\nPipeline base GTFS completado en "
+        f"{perf_counter() - pipeline_started:.2f} s."
+    )
     for name, path in outputs.items():
         print(f"- {name}: {path}")
 
