@@ -950,6 +950,166 @@ def build_project_status(
             dependencies=variant_dependencies,
             label="Reporte de variantes",
         )
+        decision_path = (
+            project_root / "config" / "route_variant_decisions.csv"
+        )
+        decision_report_path = (
+            reports_dir
+            / (
+                f"route_variant_decisions_{period_token}_{date_token}_"
+                f"{day_token}.json"
+            )
+        )
+        checks.file(
+            "governance.route_variant_decisions",
+            "gobernanza",
+            decision_path,
+            "registro humano de variantes",
+        )
+        decision_report = _load_json(
+            decision_report_path,
+            checks,
+            key="report.route_variant_decisions",
+            label="reporte de decisiones de variantes",
+        )
+        if decision_report:
+            for field, expected, key, label in (
+                (
+                    "period",
+                    selected_period,
+                    "alignment.variant_decisions_period",
+                    "Período de decisiones",
+                ),
+                (
+                    "reference_date",
+                    selected_reference_date,
+                    "alignment.variant_decisions_date",
+                    "Fecha de decisiones",
+                ),
+                (
+                    "day_type",
+                    selected_day_type,
+                    "alignment.variant_decisions_day",
+                    "Tipo de día de decisiones",
+                ),
+                (
+                    "automatic_reassignment_allowed",
+                    "False",
+                    "safety.variant_decisions_no_reassignment",
+                    "Reasignación desde decisiones",
+                ),
+            ):
+                _check_exact_value(
+                    checks,
+                    key=key,
+                    category=(
+                        "seguridad"
+                        if key.startswith("safety.")
+                        else "alineación"
+                    ),
+                    report=decision_report,
+                    field=field,
+                    expected=str(expected),
+                    label=label,
+                )
+            try:
+                invalid_decisions = int(
+                    decision_report.get("invalid_decision_rows")
+                )
+                pending_decisions = int(
+                    decision_report.get("pending_rows")
+                )
+                needs_evidence = int(
+                    decision_report.get("needs_evidence_rows")
+                )
+                evidence_changed = int(
+                    decision_report.get("evidence_changed_rows")
+                )
+            except (TypeError, ValueError):
+                invalid_decisions = -1
+                pending_decisions = -1
+                needs_evidence = -1
+                evidence_changed = -1
+            structurally_valid = (
+                invalid_decisions == 0 and evidence_changed == 0
+            )
+            checks.add(
+                "quality.variant_decisions_valid",
+                "gobernanza",
+                "PASS" if structurally_valid else "FAIL",
+                (
+                    "El registro no contiene decisiones inválidas ni "
+                    "evidencia desactualizada."
+                    if structurally_valid
+                    else (
+                        "El registro contiene decisiones inválidas o "
+                        "evidencia que cambió."
+                    )
+                ),
+                actual={
+                    "invalid_decision_rows": invalid_decisions,
+                    "evidence_changed_rows": evidence_changed,
+                },
+                expected={
+                    "invalid_decision_rows": 0,
+                    "evidence_changed_rows": 0,
+                },
+            )
+            review_metrics_valid = (
+                pending_decisions >= 0 and needs_evidence >= 0
+            )
+            review_remaining = (
+                pending_decisions + needs_evidence
+                if review_metrics_valid
+                else -1
+            )
+            review_status = (
+                "FAIL"
+                if not review_metrics_valid
+                else "PASS"
+                if review_remaining == 0
+                else "WARN"
+            )
+            checks.add(
+                "governance.variant_decisions_review",
+                "gobernanza",
+                review_status,
+                (
+                    "Todas las decisiones activas fueron revisadas."
+                    if review_remaining == 0
+                    else (
+                        "No se pudieron leer los conteos de revisión."
+                        if not review_metrics_valid
+                        else (
+                            f"Quedan {pending_decisions} decisiones "
+                            "pendientes y "
+                            f"{needs_evidence} que requieren evidencia."
+                        )
+                    )
+                ),
+                actual={
+                    "pending_rows": pending_decisions,
+                    "needs_evidence_rows": needs_evidence,
+                },
+                expected={
+                    "pending_rows": 0,
+                    "needs_evidence_rows": 0,
+                },
+            )
+        _check_freshness(
+            checks,
+            key="freshness.route_variant_decisions_data",
+            output_path=decision_path,
+            dependencies=[variant_path],
+            label="Registro de decisiones",
+        )
+        _check_freshness(
+            checks,
+            key="freshness.route_variant_decisions_report",
+            output_path=decision_report_path,
+            dependencies=[variant_path, decision_path],
+            label="Reporte de decisiones",
+        )
 
     selected_profile_route = (
         profile_route.strip() if profile_route else None

@@ -285,6 +285,25 @@ def test_project_status_requires_audit_for_network_exceptions(
             "candidate_rows": 2,
         },
     )
+    config_dir = workspace_tmp_path / "config"
+    config_dir.mkdir()
+    (
+        config_dir / "route_variant_decisions.csv"
+    ).write_text("decision_id\nVAR-TEST\n", encoding="utf-8")
+    _write_json(
+        reports_dir
+        / "route_variant_decisions_2026_04_2026_04_13_laboral.json",
+        {
+            "period": "2026-04",
+            "reference_date": "2026-04-13",
+            "day_type": "LABORAL",
+            "automatic_reassignment_allowed": False,
+            "invalid_decision_rows": 0,
+            "pending_rows": 0,
+            "needs_evidence_rows": 0,
+            "evidence_changed_rows": 0,
+        },
+    )
 
     audited = build_project_status(
         project_root=workspace_tmp_path,
@@ -301,7 +320,12 @@ def test_project_status_requires_audit_for_network_exceptions(
         for check in audited.checks
         if any(
             token in str(check["key"])
-            for token in ("exceptions", "variants", "variant_candidates")
+            for token in (
+                "exceptions",
+                "variants",
+                "variant_candidates",
+                "variant_decisions",
+            )
         )
     }
     assert audit_checks["alignment.exceptions_total_rows"] == "PASS"

@@ -414,6 +414,7 @@ data/processed/network_exceptions_AAAA_MM_AAAA_MM_DD_tipo_dia.parquet
 data/processed/network_exceptions_AAAA_MM_AAAA_MM_DD_tipo_dia.csv
 data/processed/route_variant_candidates_AAAA_MM_AAAA_MM_DD_tipo_dia.parquet
 data/processed/route_variant_candidates_AAAA_MM_AAAA_MM_DD_tipo_dia.csv
+config/route_variant_decisions.csv
 data/processed/route_load_profile_AAAA_MM_recorrido_tipo_dia.parquet
 reports/data_quality_report.json
 reports/demand_quality_report.json
@@ -430,6 +431,7 @@ reports/route_supply_demand_AAAA_MM_recorrido_tipo_dia.json
 reports/network_kpis_AAAA_MM_AAAA_MM_DD_tipo_dia.json
 reports/network_exceptions_AAAA_MM_AAAA_MM_DD_tipo_dia.json
 reports/route_variant_candidates_AAAA_MM_AAAA_MM_DD_tipo_dia.json
+reports/route_variant_decisions_AAAA_MM_AAAA_MM_DD_tipo_dia.json
 reports/network_ranking_AAAA_MM_AAAA_MM_DD_tipo_dia_*.json
 reports/route_load_profile_AAAA_MM_recorrido_tipo_dia.json
 reports/maps/*.html
@@ -529,7 +531,48 @@ El CSV permite filtrar por `route_family`, `relation_level` y
 `recommended_use`. Las filas `REVIEW_VARIANT_CROSSWALK` son las primeras que
 deben validarse manualmente contra información operacional.
 
-## 21. Criterios de éxito
+## 21. Preparar decisiones humanas de variantes
+
+Sincroniza los candidatos que requieren revisión con el registro versionado:
+
+```powershell
+python -m redopt.cli prepare-variant-decisions --period 2026-04 --reference-date 2026-04-13 --day-type LABORAL
+```
+
+La primera ejecución crea:
+
+```text
+config/route_variant_decisions.csv
+reports/route_variant_decisions_AAAA_MM_AAAA_MM_DD_tipo_dia.json
+```
+
+Abre el CSV con:
+
+```powershell
+Invoke-Item ".\config\route_variant_decisions.csv"
+```
+
+Estados permitidos:
+
+- `PENDING`: todavía no existe una decisión.
+- `APPROVED`: la relación fue confirmada con evidencia.
+- `REJECTED`: se confirmó que no debe relacionarse.
+- `NEEDS_EVIDENCE`: la evidencia actual no permite decidir.
+
+Una fila `APPROVED` exige `reviewer`, `reviewed_at`, `valid_from`,
+`evidence_reference`, `rationale` y uno de estos alcances:
+
+- `RELATED_SERVICE_ONLY`: confirma relación, sin proponer remapeo.
+- `CROSSWALK_OVERRIDE_CANDIDATE`: permite evaluar un override en una etapa
+  posterior, pero todavía no lo aplica.
+
+Los demás estados deben conservar `approved_scope=NONE`. La columna
+`automatic_reassignment_allowed` debe permanecer siempre en `False`. Si cambia
+el score, los destinos, el trazado o las excepciones después de una decisión,
+el registro marca `candidate_evidence_changed=True` y obliga a revisar la
+decisión nuevamente.
+
+## 22. Criterios de éxito
 
 - Cero errores críticos en la validación.
 - Catálogo de recorridos generado.
@@ -544,15 +587,16 @@ deben validarse manualmente contra información operacional.
 - Oferta y demanda comparables por recorrido, sentido y período.
 - Excepciones de oferta y demanda clasificadas y reconciliadas.
 - Variantes puntuadas sin reasignación automática de demanda.
+- Decisiones humanas versionadas, trazables y estructuralmente válidas.
 - Ranking de red reproducible con filtros de calidad y confianza.
 - Perfil de carga con balance final cero y cobertura de secuencia explícita.
 - Resultados reproducibles desde cero.
 
-## 22. Siguiente etapa
+## 23. Siguiente etapa
 
-Revisar los candidatos `REVIEW_VARIANT_CROSSWALK` y construir un archivo de
-decisiones humanas versionado, con evidencia, autor y fecha de vigencia. Sólo
-las relaciones aprobadas podrán alimentar una homologación corregida. Después
-se modelarán recorridos circulares y se incorporarán regularidad real,
-velocidades, calendario y eventos para calibrar capacidad y predecir demanda
-fuera de muestra.
+Revisar las cuatro filas pendientes con información operacional verificable.
+Después se construirá un generador de overrides que acepte exclusivamente
+decisiones `APPROVED` con alcance `CROSSWALK_OVERRIDE_CANDIDATE`, produzca una
+propuesta separada y mida su impacto antes de modificar cualquier
+homologación. Luego se modelarán recorridos circulares y se incorporarán
+regularidad real, velocidades, calendario y eventos.

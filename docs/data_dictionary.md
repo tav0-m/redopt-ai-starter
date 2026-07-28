@@ -289,3 +289,37 @@ el nivel de confianza solicitado. El ranking puede usar intensidad
 abordajes/capacidad, abordajes por salida, abordajes por kilómetro-vehículo o
 volumen promedio. Su posición es descriptiva y no constituye una decisión de
 optimización.
+
+## network_exceptions_AAAA_MM_AAAA_MM_DD_tipo_dia.parquet
+
+Contiene únicamente filas `DEMAND_WITHOUT_SCHEDULED_DEPARTURES` y
+`SUPPLY_WITHOUT_OBSERVED_BOARDINGS`, enriquecidas con causa probable,
+evidencia, prioridad y acción sugerida. Las causas son señales diagnósticas;
+no prueban déficit ni exceso de oferta.
+
+## route_variant_candidates_AAAA_MM_AAAA_MM_DD_tipo_dia.parquet
+
+Cada fila compara dos recorridos de la misma familia y sentido. Incluye
+contención ordenada y Jaccard de paradas, coincidencia de destinos, terminales,
+códigos operacionales, unidad de negocio y excepciones complementarias.
+`relation_score` prioriza revisión; `recommended_use` no modifica datos.
+
+## config/route_variant_decisions.csv
+
+Registro humano versionado de candidatos `REVIEW_VARIANT_CROSSWALK`.
+
+| Campo | Uso |
+|---|---|
+| decision_id | Identificador determinístico del período, familia, par y sentido |
+| decision_status | `PENDING`, `APPROVED`, `REJECTED` o `NEEDS_EVIDENCE` |
+| approved_scope | `NONE`, `RELATED_SERVICE_ONLY` o `CROSSWALK_OVERRIDE_CANDIDATE` |
+| reviewer / reviewed_at | Responsable y fecha de la revisión |
+| valid_from / valid_to | Vigencia de una aprobación |
+| evidence_reference | Referencia verificable usada para decidir |
+| rationale | Fundamento de la decisión |
+| active_candidate | El candidato sigue presente en la auditoría vigente |
+| candidate_evidence_changed | La evidencia cambió después de revisar |
+| automatic_reassignment_allowed | Contrato de seguridad; siempre `False` |
+
+El registro no es un crosswalk corregido y ninguna fila se aplica
+automáticamente.

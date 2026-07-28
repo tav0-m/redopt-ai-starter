@@ -39,6 +39,10 @@ from redopt.analysis.stage_demand import (
     compare_stage_to_reference_demand,
 )
 from redopt.config import Settings
+from redopt.governance.variant_decisions import (
+    VariantDecisionError,
+    prepare_variant_decisions,
+)
 from redopt.ingestion.demand import (
     DemandValidationError,
     ingest_demand_workbook,
@@ -2178,6 +2182,135 @@ def audit_route_variants_command(
     console.print(f"Parquet: {result.output_path}")
     console.print(f"CSV para revisión: {result.csv_path}")
     console.print(f"Reporte: {result.report_path}")
+
+
+@app.command("prepare-variant-decisions")
+def prepare_variant_decisions_command(
+    day_type: str = typer.Option(
+        "LABORAL",
+        "--day-type",
+        help="LABORAL, SABADO o DOMINGO.",
+    ),
+    period: str = typer.Option(
+        "2026-04",
+        "--period",
+        help="Período AAAA-MM de los candidatos.",
+    ),
+    reference_date: str = typer.Option(
+        "2026-04-13",
+        "--reference-date",
+        help="Fecha AAAA-MM-DD de los candidatos.",
+    ),
+) -> None:
+    settings = _settings()
+    selected_period = period.strip()
+    try:
+        date.fromisoformat(f"{selected_period}-01")
+    except ValueError:
+        raise typer.BadParameter(
+            "--period debe usar el formato AAAA-MM."
+        ) from None
+    try:
+        selected_reference_date = date.fromisoformat(
+            reference_date.strip()
+        )
+    except ValueError:
+        raise typer.BadParameter(
+            "--reference-date debe usar el formato AAAA-MM-DD."
+        ) from None
+    selected_day_type = (
+        day_type.strip()
+        .upper()
+        .replace("Á", "A")
+        .replace("É", "E")
+        .replace("Í", "I")
+        .replace("Ó", "O")
+        .replace("Ú", "U")
+    )
+    if selected_day_type not in {"LABORAL", "SABADO", "DOMINGO"}:
+        raise typer.BadParameter(
+            "--day-type debe ser LABORAL, SABADO o DOMINGO."
+        )
+    period_token = selected_period.replace("-", "_")
+    date_token = selected_reference_date.isoformat().replace("-", "_")
+    day_token = selected_day_type.lower()
+    candidate_path = (
+        settings.processed_dir
+        / (
+            f"route_variant_candidates_{period_token}_{date_token}_"
+            f"{day_token}.parquet"
+        )
+    )
+    decision_path = (
+        settings.project_root
+        / "config"
+        / "route_variant_decisions.csv"
+    )
+    try:
+        result = prepare_variant_decisions(
+            candidate_path=candidate_path,
+            decision_path=decision_path,
+            reports_dir=settings.reports_dir,
+        )
+    except (VariantDecisionError, OSError, ValueError) as exc:
+        console.print(
+            "[red]No se pudo preparar el registro de decisiones:[/red] "
+            f"{exc}"
+        )
+        raise typer.Exit(code=2) from None
+
+    summary = Table(
+        title=(
+            f"Decisiones humanas de variantes — {result.day_type} — "
+            f"{result.period}"
+        )
+    )
+    summary.add_column("Métrica")
+    summary.add_column("Valor", justify="right")
+    summary.add_row(
+        "Candidatos activos",
+        f"{result.active_candidate_rows:,}",
+    )
+    summary.add_row("Pendientes", f"{result.pending_rows:,}")
+    summary.add_row("Aprobados", f"{result.approved_rows:,}")
+    summary.add_row("Rechazados", f"{result.rejected_rows:,}")
+    summary.add_row(
+        "Requieren evidencia",
+        f"{result.needs_evidence_rows:,}",
+    )
+    summary.add_row(
+        "Evidencia modificada",
+        f"{result.evidence_changed_rows:,}",
+    )
+    summary.add_row(
+        "Decisiones inválidas",
+        f"{result.invalid_decision_rows:,}",
+    )
+    summary.add_row("Estado", result.overall_status)
+    console.print(summary)
+
+    if result.validation_errors:
+        errors = Table(title="Errores del registro")
+        errors.add_column("Decision ID")
+        errors.add_column("Campo")
+        errors.add_column("Problema")
+        for error in result.validation_errors[:50]:
+            errors.add_row(
+                error["decision_id"],
+                error["field"],
+                error["message"],
+            )
+        console.print(errors)
+    console.print(f"Registro versionado: {result.decision_path}")
+    console.print(f"Reporte: {result.report_path}")
+    console.print(
+        "[yellow]PENDING es el estado inicial esperado. No cambies una "
+        "fila a APPROVED sin revisor, fecha, evidencia, fundamento, "
+        "vigencia y alcance. Este registro nunca aplica remapeos "
+        "automáticamente.[/yellow]"
+    )
+    if result.overall_status == "FAIL":
+        raise typer.Exit(code=2)
 
 
 @app.command("network-ranking")
