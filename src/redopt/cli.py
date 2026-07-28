@@ -26,6 +26,10 @@ from redopt.analysis.route_demand import (
     RouteDemandError,
     build_route_demand_summary,
 )
+from redopt.analysis.route_variants import (
+    RouteVariantAuditError,
+    audit_route_variants,
+)
 from redopt.analysis.supply_demand import (
     SupplyDemandError,
     build_supply_demand_summary,
@@ -1980,6 +1984,196 @@ def audit_network_exceptions_command(
         "[yellow]Las causas son señales diagnósticas, no demuestran por sí "
         "solas déficit o exceso de buses. Confirma vigencias, variantes y "
         "homologación antes de recomendar cambios operacionales.[/yellow]"
+    )
+    console.print(f"Parquet: {result.output_path}")
+    console.print(f"CSV para revisión: {result.csv_path}")
+    console.print(f"Reporte: {result.report_path}")
+
+
+@app.command("audit-route-variants")
+def audit_route_variants_command(
+    day_type: str = typer.Option(
+        "LABORAL",
+        "--day-type",
+        help="LABORAL, SABADO o DOMINGO.",
+    ),
+    period: str = typer.Option(
+        "2026-04",
+        "--period",
+        help="Período AAAA-MM de demanda y excepciones.",
+    ),
+    reference_date: str = typer.Option(
+        "2026-04-13",
+        "--reference-date",
+        help="Fecha AAAA-MM-DD de oferta y homologación.",
+    ),
+    top: int = typer.Option(
+        20,
+        "--top",
+        min=1,
+        max=200,
+        help="Cantidad máxima de candidatos en el resumen.",
+    ),
+) -> None:
+    settings = _settings()
+    selected_period = period.strip()
+    try:
+        date.fromisoformat(f"{selected_period}-01")
+    except ValueError:
+        raise typer.BadParameter(
+            "--period debe usar el formato AAAA-MM."
+        ) from None
+    try:
+        selected_reference_date = date.fromisoformat(
+            reference_date.strip()
+        )
+    except ValueError:
+        raise typer.BadParameter(
+            "--reference-date debe usar el formato AAAA-MM-DD."
+        ) from None
+    selected_day_type = (
+        day_type.strip()
+        .upper()
+        .replace("Á", "A")
+        .replace("É", "E")
+        .replace("Í", "I")
+        .replace("Ó", "O")
+        .replace("Ú", "U")
+    )
+    if selected_day_type not in {"LABORAL", "SABADO", "DOMINGO"}:
+        raise typer.BadParameter(
+            "--day-type debe ser LABORAL, SABADO o DOMINGO."
+        )
+    period_token = selected_period.replace("-", "_")
+    date_token = selected_reference_date.isoformat().replace("-", "_")
+    day_token = selected_day_type.lower()
+    try:
+        result = audit_route_variants(
+            trip_sequence_path=(
+                settings.processed_dir / "trip_stop_sequence.parquet"
+            ),
+            route_catalog_path=(
+                settings.processed_dir / "route_catalog.csv"
+            ),
+            supply_path=(
+                settings.processed_dir
+                / f"operational_supply_{date_token}.parquet"
+            ),
+            crosswalk_path=(
+                settings.processed_dir
+                / f"stage_service_crosswalk_{date_token}.parquet"
+            ),
+            exception_path=(
+                settings.processed_dir
+                / (
+                    f"network_exceptions_{period_token}_{date_token}_"
+                    f"{day_token}.parquet"
+                )
+            ),
+            processed_dir=settings.processed_dir,
+            reports_dir=settings.reports_dir,
+            day_type=selected_day_type,
+            top_n=top,
+        )
+    except (RouteVariantAuditError, OSError, ValueError) as exc:
+        console.print(
+            "[red]No se pudieron auditar las variantes:[/red] "
+            f"{exc}"
+        )
+        raise typer.Exit(code=2) from None
+
+    summary = Table(
+        title=(
+            f"Candidatos de variantes — {result.day_type} — "
+            f"{result.period} — oferta {result.reference_date}"
+        )
+    )
+    summary.add_column("Métrica")
+    summary.add_column("Valor", justify="right")
+    summary.add_row(
+        "Familias con candidatos",
+        f"{result.candidate_families:,}",
+    )
+    summary.add_row(
+        "Recorrido-par-sentido",
+        f"{result.candidate_rows:,}",
+    )
+    summary.add_row(
+        "Nivel de relación",
+        (
+            f"alto {result.high_relation_rows:,} / "
+            f"medio {result.medium_relation_rows:,} / "
+            f"bajo {result.low_relation_rows:,}"
+        ),
+    )
+    summary.add_row(
+        "Relaciones con excepciones complementarias",
+        f"{result.complementary_candidate_rows:,}",
+    )
+    summary.add_row(
+        "Demanda vinculada para revisión",
+        (
+            _format_number_es(
+                result.complementary_average_boardings
+            )
+            + " subidas promedio"
+        ),
+    )
+    summary.add_row(
+        "Oferta vinculada para revisión",
+        (
+            _format_number_es(
+                result.complementary_scheduled_departures
+            )
+            + " salidas"
+        ),
+    )
+    console.print(summary)
+
+    candidates = Table(title="Principales relaciones candidatas")
+    candidates.add_column("Nivel")
+    candidates.add_column("Familia")
+    candidates.add_column("Par")
+    candidates.add_column("Sentido", justify="right")
+    candidates.add_column("Contención", justify="right")
+    candidates.add_column("Jaccard", justify="right")
+    candidates.add_column("Excepción complementaria")
+    candidates.add_column("Score", justify="right")
+    for row in result.top_candidates:
+        demand_route = row["demand_exception_route"]
+        supply_route = row["supply_exception_route"]
+        complementary = (
+            f"{demand_route} -> {supply_route}"
+            if demand_route and supply_route
+            else "-"
+        )
+        candidates.add_row(
+            str(row["relation_level"]),
+            str(row["route_family"]),
+            f"{row['route_a']} <-> {row['route_b']}",
+            str(row["direction_id"]),
+            (
+                _format_number_es(
+                    row["ordered_stop_containment_pct"],
+                    2,
+                )
+                + "%"
+            ),
+            (
+                _format_number_es(
+                    row["stop_jaccard_pct"],
+                    2,
+                )
+                + "%"
+            ),
+            complementary,
+            _format_number_es(row["relation_score"], 2),
+        )
+    console.print(candidates)
+    console.print(
+        "[yellow]El score prioriza revisión humana. No autoriza fusionar "
+        "recorridos ni transferir demanda: destinos diferentes pueden "
+        "representar servicios cortos o variantes reales.[/yellow]"
     )
     console.print(f"Parquet: {result.output_path}")
     console.print(f"CSV para revisión: {result.csv_path}")

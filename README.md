@@ -412,6 +412,8 @@ data/processed/operational_supply_AAAA_MM_DD.parquet
 data/processed/network_kpis_AAAA_MM_AAAA_MM_DD_tipo_dia.parquet
 data/processed/network_exceptions_AAAA_MM_AAAA_MM_DD_tipo_dia.parquet
 data/processed/network_exceptions_AAAA_MM_AAAA_MM_DD_tipo_dia.csv
+data/processed/route_variant_candidates_AAAA_MM_AAAA_MM_DD_tipo_dia.parquet
+data/processed/route_variant_candidates_AAAA_MM_AAAA_MM_DD_tipo_dia.csv
 data/processed/route_load_profile_AAAA_MM_recorrido_tipo_dia.parquet
 reports/data_quality_report.json
 reports/demand_quality_report.json
@@ -427,6 +429,7 @@ reports/operational_supply_AAAA_MM_DD.json
 reports/route_supply_demand_AAAA_MM_recorrido_tipo_dia.json
 reports/network_kpis_AAAA_MM_AAAA_MM_DD_tipo_dia.json
 reports/network_exceptions_AAAA_MM_AAAA_MM_DD_tipo_dia.json
+reports/route_variant_candidates_AAAA_MM_AAAA_MM_DD_tipo_dia.json
 reports/network_ranking_AAAA_MM_AAAA_MM_DD_tipo_dia_*.json
 reports/route_load_profile_AAAA_MM_recorrido_tipo_dia.json
 reports/maps/*.html
@@ -490,7 +493,43 @@ generar estos archivos, vuelve a ejecutar `project-status`; el control integral
 reconciliará los conteos del diagnóstico con los KPIs originales y comprobará
 que el reporte esté vigente.
 
-## 20. Criterios de éxito
+## 20. Auditar relaciones entre variantes
+
+Después de auditar las excepciones, genera candidatos de relación entre
+recorridos como `506e`, `506v`, `210e` y `210v`:
+
+```powershell
+python -m redopt.cli audit-route-variants --period 2026-04 --reference-date 2026-04-13 --day-type LABORAL --top 20
+```
+
+El score, entre 0 y 100, combina señales auditables:
+
+- 45 puntos por contención ordenada de paradas;
+- 10 por similitud Jaccard de paradas;
+- 10 por destino coincidente;
+- 5 por terminal compartido;
+- 10 por familia de código operacional coincidente;
+- 5 por unidad de negocio coincidente;
+- 15 por períodos con excepciones complementarias.
+
+Los niveles son `HIGH` desde 75 puntos, `MEDIUM` desde 55 y `LOW` bajo 55.
+Un nivel alto sólo prioriza revisión humana: no fusiona recorridos ni
+transfiere demanda. El reporte mantiene
+`automatic_reassignment_allowed=false` como contrato de seguridad.
+
+Los resultados se guardan en:
+
+```text
+data/processed/route_variant_candidates_AAAA_MM_AAAA_MM_DD_tipo_dia.parquet
+data/processed/route_variant_candidates_AAAA_MM_AAAA_MM_DD_tipo_dia.csv
+reports/route_variant_candidates_AAAA_MM_AAAA_MM_DD_tipo_dia.json
+```
+
+El CSV permite filtrar por `route_family`, `relation_level` y
+`recommended_use`. Las filas `REVIEW_VARIANT_CROSSWALK` son las primeras que
+deben validarse manualmente contra información operacional.
+
+## 21. Criterios de éxito
 
 - Cero errores críticos en la validación.
 - Catálogo de recorridos generado.
@@ -504,13 +543,16 @@ que el reporte esté vigente.
 - Cero diferencias materiales entre frecuencia × duración y salidas oficiales.
 - Oferta y demanda comparables por recorrido, sentido y período.
 - Excepciones de oferta y demanda clasificadas y reconciliadas.
+- Variantes puntuadas sin reasignación automática de demanda.
 - Ranking de red reproducible con filtros de calidad y confianza.
 - Perfil de carga con balance final cero y cobertura de secuencia explícita.
 - Resultados reproducibles desde cero.
 
-## 21. Siguiente etapa
+## 22. Siguiente etapa
 
-Auditar y modelar de forma explícita variantes y recorridos circulares para
-elevar la cobertura de secuencia sin asignaciones artificiales. Después se
-incorporarán regularidad real, velocidades, calendario y eventos; con esas
-variables se podrá calibrar capacidad y predecir demanda fuera de muestra.
+Revisar los candidatos `REVIEW_VARIANT_CROSSWALK` y construir un archivo de
+decisiones humanas versionado, con evidencia, autor y fecha de vigencia. Sólo
+las relaciones aprobadas podrán alimentar una homologación corregida. Después
+se modelarán recorridos circulares y se incorporarán regularidad real,
+velocidades, calendario y eventos para calibrar capacidad y predecir demanda
+fuera de muestra.

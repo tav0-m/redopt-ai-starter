@@ -137,6 +137,19 @@ def test_audit_network_exceptions_is_registered() -> None:
     assert "--top" in result.stdout
 
 
+def test_audit_route_variants_is_registered() -> None:
+    result = runner.invoke(
+        app,
+        ["audit-route-variants", "--help"],
+    )
+
+    assert result.exit_code == 0
+    assert "--period" in result.stdout
+    assert "--reference-date" in result.stdout
+    assert "--day-type" in result.stdout
+    assert "--top" in result.stdout
+
+
 def test_process_stage_od_is_registered() -> None:
     result = runner.invoke(app, ["process-stage-od", "--help"])
 

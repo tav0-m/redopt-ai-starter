@@ -267,6 +267,24 @@ def test_project_status_requires_audit_for_network_exceptions(
             "cause_summary": [{"probable_cause_code": "TEST"}],
         },
     )
+    variant_stem = (
+        "route_variant_candidates_2026_04_2026_04_13_laboral"
+    )
+    (processed / f"{variant_stem}.parquet").write_bytes(b"test")
+    (processed / f"{variant_stem}.csv").write_text(
+        "test",
+        encoding="utf-8",
+    )
+    _write_json(
+        reports_dir / f"{variant_stem}.json",
+        {
+            "period": "2026-04",
+            "reference_date": "2026-04-13",
+            "day_type": "LABORAL",
+            "automatic_reassignment_allowed": False,
+            "candidate_rows": 2,
+        },
+    )
 
     audited = build_project_status(
         project_root=workspace_tmp_path,
@@ -281,7 +299,14 @@ def test_project_status_requires_audit_for_network_exceptions(
     audit_checks = {
         check["key"]: check["status"]
         for check in audited.checks
-        if "exceptions" in str(check["key"])
+        if any(
+            token in str(check["key"])
+            for token in ("exceptions", "variants", "variant_candidates")
+        )
     }
     assert audit_checks["alignment.exceptions_total_rows"] == "PASS"
     assert audit_checks["quality.exceptions_causes"] == "PASS"
+    assert (
+        audit_checks["safety.variants_no_automatic_reassignment"]
+        == "PASS"
+    )

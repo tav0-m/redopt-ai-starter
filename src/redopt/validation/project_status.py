@@ -843,6 +843,113 @@ def build_project_status(
             dependencies=[network_path],
             label="Reporte de excepciones",
         )
+        variant_stem = (
+            f"route_variant_candidates_{period_token}_{date_token}_"
+            f"{day_token}"
+        )
+        variant_path = processed_dir / f"{variant_stem}.parquet"
+        variant_csv_path = processed_dir / f"{variant_stem}.csv"
+        variant_report_path = reports_dir / f"{variant_stem}.json"
+        checks.file(
+            "processed.route_variant_candidates",
+            "procesados",
+            variant_path,
+            "candidatos de variantes",
+        )
+        checks.file(
+            "processed.route_variant_candidates_csv",
+            "procesados",
+            variant_csv_path,
+            "CSV de variantes",
+        )
+        variant_report = _load_json(
+            variant_report_path,
+            checks,
+            key="report.route_variant_candidates",
+            label="reporte de variantes",
+        )
+        if variant_report:
+            for field, expected, key, label in (
+                (
+                    "period",
+                    selected_period,
+                    "alignment.variants_period",
+                    "Período de variantes",
+                ),
+                (
+                    "reference_date",
+                    selected_reference_date,
+                    "alignment.variants_date",
+                    "Fecha de variantes",
+                ),
+                (
+                    "day_type",
+                    selected_day_type,
+                    "alignment.variants_day",
+                    "Tipo de día de variantes",
+                ),
+                (
+                    "automatic_reassignment_allowed",
+                    "False",
+                    "safety.variants_no_automatic_reassignment",
+                    "Reasignación automática de variantes",
+                ),
+            ):
+                _check_exact_value(
+                    checks,
+                    key=key,
+                    category=(
+                        "seguridad"
+                        if key.startswith("safety.")
+                        else "alineación"
+                    ),
+                    report=variant_report,
+                    field=field,
+                    expected=str(expected),
+                    label=label,
+                )
+            candidate_rows = variant_report.get("candidate_rows")
+            try:
+                candidate_count = int(candidate_rows)
+            except (TypeError, ValueError):
+                candidate_count = -1
+            checks.add(
+                "quality.variant_candidates",
+                "calidad",
+                "PASS" if candidate_count > 0 else "FAIL",
+                (
+                    f"La auditoría contiene {candidate_count} "
+                    "candidatos recorrido-par-sentido."
+                    if candidate_count > 0
+                    else (
+                        "La auditoría no contiene candidatos de "
+                        "variantes utilizables."
+                    )
+                ),
+                actual=candidate_rows,
+                expected="entero > 0",
+            )
+        variant_dependencies = [
+            trip_sequence_path,
+            route_catalog_path,
+            crosswalk_path,
+            supply_path,
+            exception_path,
+        ]
+        _check_freshness(
+            checks,
+            key="freshness.route_variant_candidates_data",
+            output_path=variant_path,
+            dependencies=variant_dependencies,
+            label="Dataset de variantes",
+        )
+        _check_freshness(
+            checks,
+            key="freshness.route_variant_candidates_report",
+            output_path=variant_report_path,
+            dependencies=variant_dependencies,
+            label="Reporte de variantes",
+        )
 
     selected_profile_route = (
         profile_route.strip() if profile_route else None
