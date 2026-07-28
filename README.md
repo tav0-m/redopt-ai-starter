@@ -410,6 +410,8 @@ data/processed/stage_od_AAAA_MM.parquet
 data/processed/stage_service_crosswalk_AAAA_MM_DD.parquet
 data/processed/operational_supply_AAAA_MM_DD.parquet
 data/processed/network_kpis_AAAA_MM_AAAA_MM_DD_tipo_dia.parquet
+data/processed/network_exceptions_AAAA_MM_AAAA_MM_DD_tipo_dia.parquet
+data/processed/network_exceptions_AAAA_MM_AAAA_MM_DD_tipo_dia.csv
 data/processed/route_load_profile_AAAA_MM_recorrido_tipo_dia.parquet
 reports/data_quality_report.json
 reports/demand_quality_report.json
@@ -424,6 +426,7 @@ reports/route_demand_AAAA_MM_recorrido_tipo_dia.json
 reports/operational_supply_AAAA_MM_DD.json
 reports/route_supply_demand_AAAA_MM_recorrido_tipo_dia.json
 reports/network_kpis_AAAA_MM_AAAA_MM_DD_tipo_dia.json
+reports/network_exceptions_AAAA_MM_AAAA_MM_DD_tipo_dia.json
 reports/network_ranking_AAAA_MM_AAAA_MM_DD_tipo_dia_*.json
 reports/route_load_profile_AAAA_MM_recorrido_tipo_dia.json
 reports/maps/*.html
@@ -452,7 +455,42 @@ También guarda un reporte reproducible en:
 reports/project_status_AAAA_MM_AAAA_MM_DD_tipo_dia.json
 ```
 
-## 19. Criterios de éxito
+## 19. Auditar excepciones de oferta y demanda
+
+Después de construir los KPIs de red, clasifica y prioriza sus excepciones:
+
+```powershell
+python -m redopt.cli audit-network-exceptions --period 2026-04 --reference-date 2026-04-13 --day-type LABORAL --top 20
+```
+
+El comando distingue entre señales observables:
+
+- demanda homologada a un sentido que no está en el GTFS vigente;
+- homologación de servicio que requiere revisión;
+- demanda sin programación para todo el recorrido-sentido;
+- desalineación de demanda y oferta en un período específico;
+- oferta no respaldada por el GTFS vigente;
+- recorrido-sentido sin demanda homologada en todo el día;
+- período con oferta, pero sin demanda observada.
+
+Las prioridades `HIGH`, `MEDIUM` y `LOW` indican el orden recomendado de
+auditoría según subidas promedio o salidas programadas. No representan por sí
+solas déficit o exceso de buses.
+
+Los resultados se guardan en:
+
+```text
+data/processed/network_exceptions_AAAA_MM_AAAA_MM_DD_tipo_dia.parquet
+data/processed/network_exceptions_AAAA_MM_AAAA_MM_DD_tipo_dia.csv
+reports/network_exceptions_AAAA_MM_AAAA_MM_DD_tipo_dia.json
+```
+
+El CSV usa UTF-8 con BOM para facilitar su apertura en Excel. Después de
+generar estos archivos, vuelve a ejecutar `project-status`; el control integral
+reconciliará los conteos del diagnóstico con los KPIs originales y comprobará
+que el reporte esté vigente.
+
+## 20. Criterios de éxito
 
 - Cero errores críticos en la validación.
 - Catálogo de recorridos generado.
@@ -465,11 +503,12 @@ reports/project_status_AAAA_MM_AAAA_MM_DD_tipo_dia.json
 - Demanda consultable por recorrido y sentido.
 - Cero diferencias materiales entre frecuencia × duración y salidas oficiales.
 - Oferta y demanda comparables por recorrido, sentido y período.
+- Excepciones de oferta y demanda clasificadas y reconciliadas.
 - Ranking de red reproducible con filtros de calidad y confianza.
 - Perfil de carga con balance final cero y cobertura de secuencia explícita.
 - Resultados reproducibles desde cero.
 
-## 20. Siguiente etapa
+## 21. Siguiente etapa
 
 Auditar y modelar de forma explícita variantes y recorridos circulares para
 elevar la cobertura de secuencia sin asignaciones artificiales. Después se

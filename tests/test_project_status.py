@@ -207,3 +207,81 @@ def test_project_status_warns_for_low_route_sequence_coverage(
     )
     assert sequence_check["status"] == "WARN"
     assert result.failed_checks == 0
+
+
+def test_project_status_requires_audit_for_network_exceptions(
+    workspace_tmp_path: Path,
+) -> None:
+    data_dir, reports_dir = _write_healthy_project(
+        workspace_tmp_path
+    )
+    processed = data_dir / "processed"
+    network_report_path = (
+        reports_dir
+        / "network_kpis_2026_04_2026_04_13_laboral.json"
+    )
+    network_report = json.loads(
+        network_report_path.read_text(encoding="utf-8")
+    )
+    network_report["demand_without_supply_rows"] = 2
+    network_report["supply_without_observed_demand_rows"] = 1
+    _write_json(network_report_path, network_report)
+
+    missing_audit = build_project_status(
+        project_root=workspace_tmp_path,
+        data_dir=data_dir,
+        reports_dir=reports_dir,
+        period="2026-04",
+        reference_date="2026-04-13",
+        day_type="LABORAL",
+    )
+
+    failed_keys = {
+        check["key"]
+        for check in missing_audit.checks
+        if check["status"] == "FAIL"
+    }
+    assert {
+        "processed.network_exceptions",
+        "processed.network_exceptions_csv",
+        "report.network_exceptions",
+    }.issubset(failed_keys)
+
+    exception_stem = (
+        "network_exceptions_2026_04_2026_04_13_laboral"
+    )
+    (processed / f"{exception_stem}.parquet").write_bytes(b"test")
+    (processed / f"{exception_stem}.csv").write_text(
+        "test",
+        encoding="utf-8",
+    )
+    _write_json(
+        reports_dir / f"{exception_stem}.json",
+        {
+            "period": "2026-04",
+            "reference_date": "2026-04-13",
+            "day_type": "LABORAL",
+            "demand_without_supply_rows": 2,
+            "supply_without_demand_rows": 1,
+            "exception_rows": 3,
+            "cause_summary": [{"probable_cause_code": "TEST"}],
+        },
+    )
+
+    audited = build_project_status(
+        project_root=workspace_tmp_path,
+        data_dir=data_dir,
+        reports_dir=reports_dir,
+        period="2026-04",
+        reference_date="2026-04-13",
+        day_type="LABORAL",
+    )
+
+    assert audited.failed_checks == 0
+    audit_checks = {
+        check["key"]: check["status"]
+        for check in audited.checks
+        if "exceptions" in str(check["key"])
+    }
+    assert audit_checks["alignment.exceptions_total_rows"] == "PASS"
+    assert audit_checks["quality.exceptions_causes"] == "PASS"

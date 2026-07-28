@@ -342,7 +342,7 @@ def _check_network_exceptions(
             (
                 f"No hay {label}."
                 if value == 0
-                else f"Hay {value} {label}; requieren auditoría."
+                else f"Hay {value} {label}; revisa su auditoría."
             ),
             actual=value,
             expected=0,
@@ -711,6 +711,138 @@ def build_project_status(
         dependencies=[stage_path, crosswalk_path, supply_path],
         label="KPIs de red",
     )
+
+    network_exception_counts: tuple[int, int] | None = None
+    if network_report:
+        try:
+            network_exception_counts = (
+                int(network_report["demand_without_supply_rows"]),
+                int(
+                    network_report[
+                        "supply_without_observed_demand_rows"
+                    ]
+                ),
+            )
+        except (KeyError, TypeError, ValueError):
+            network_exception_counts = None
+    if (
+        network_exception_counts is not None
+        and sum(network_exception_counts) > 0
+    ):
+        exception_stem = (
+            f"network_exceptions_{period_token}_{date_token}_"
+            f"{day_token}"
+        )
+        exception_path = processed_dir / f"{exception_stem}.parquet"
+        exception_csv_path = processed_dir / f"{exception_stem}.csv"
+        exception_report_path = (
+            reports_dir / f"{exception_stem}.json"
+        )
+        checks.file(
+            "processed.network_exceptions",
+            "procesados",
+            exception_path,
+            "auditoría de excepciones",
+        )
+        checks.file(
+            "processed.network_exceptions_csv",
+            "procesados",
+            exception_csv_path,
+            "CSV de excepciones",
+        )
+        exception_report = _load_json(
+            exception_report_path,
+            checks,
+            key="report.network_exceptions",
+            label="reporte de excepciones",
+        )
+        if exception_report:
+            for field, expected, key, label in (
+                (
+                    "period",
+                    selected_period,
+                    "alignment.exceptions_period",
+                    "Período de excepciones",
+                ),
+                (
+                    "reference_date",
+                    selected_reference_date,
+                    "alignment.exceptions_date",
+                    "Fecha de excepciones",
+                ),
+                (
+                    "day_type",
+                    selected_day_type,
+                    "alignment.exceptions_day",
+                    "Tipo de día de excepciones",
+                ),
+                (
+                    "demand_without_supply_rows",
+                    str(network_exception_counts[0]),
+                    "alignment.exceptions_demand_rows",
+                    "Filas de demanda sin oferta auditadas",
+                ),
+                (
+                    "supply_without_demand_rows",
+                    str(network_exception_counts[1]),
+                    "alignment.exceptions_supply_rows",
+                    "Filas de oferta sin demanda auditadas",
+                ),
+                (
+                    "exception_rows",
+                    str(sum(network_exception_counts)),
+                    "alignment.exceptions_total_rows",
+                    "Filas excepcionales auditadas",
+                ),
+            ):
+                _check_exact_value(
+                    checks,
+                    key=key,
+                    category="alineación",
+                    report=exception_report,
+                    field=field,
+                    expected=str(expected),
+                    label=label,
+                )
+            cause_summary = exception_report.get("cause_summary")
+            has_causes = (
+                isinstance(cause_summary, list)
+                and len(cause_summary) > 0
+            )
+            checks.add(
+                "quality.exceptions_causes",
+                "calidad",
+                "PASS" if has_causes else "FAIL",
+                (
+                    "La auditoría clasifica las excepciones por causa "
+                    "probable."
+                    if has_causes
+                    else (
+                        "La auditoría no contiene una clasificación "
+                        "de causas."
+                    )
+                ),
+                actual=(
+                    len(cause_summary)
+                    if isinstance(cause_summary, list)
+                    else None
+                ),
+                expected="al menos una causa",
+            )
+        _check_freshness(
+            checks,
+            key="freshness.network_exceptions_data",
+            output_path=exception_path,
+            dependencies=[network_path],
+            label="Dataset de excepciones",
+        )
+        _check_freshness(
+            checks,
+            key="freshness.network_exceptions_report",
+            output_path=exception_report_path,
+            dependencies=[network_path],
+            label="Reporte de excepciones",
+        )
 
     selected_profile_route = (
         profile_route.strip() if profile_route else None

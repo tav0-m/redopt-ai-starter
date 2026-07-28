@@ -18,6 +18,10 @@ from redopt.analysis.load_profiles import (
     LoadProfileError,
     build_route_load_profile,
 )
+from redopt.analysis.network_exceptions import (
+    NetworkExceptionAuditError,
+    audit_network_exceptions,
+)
 from redopt.analysis.route_demand import (
     RouteDemandError,
     build_route_demand_summary,
@@ -243,7 +247,7 @@ def project_status(
     if result.overall_status == "WARN":
         console.print(
             "[yellow]Estado general: WARN. El pipeline es utilizable, "
-            "pero las excepciones deben auditarse antes de tomar "
+            "pero las advertencias deben revisarse antes de tomar "
             "decisiones operacionales.[/yellow]"
         )
     else:
@@ -1776,6 +1780,210 @@ def build_network_kpis_command(
         "Siguiente consulta: python -m redopt.cli network-ranking "
         "--metric intensity --order high --top 20"
     )
+
+
+@app.command("audit-network-exceptions")
+def audit_network_exceptions_command(
+    day_type: str = typer.Option(
+        "LABORAL",
+        "--day-type",
+        help="LABORAL, SABADO o DOMINGO.",
+    ),
+    period: str = typer.Option(
+        "2026-04",
+        "--period",
+        help="Período AAAA-MM del dataset de KPIs.",
+    ),
+    reference_date: str = typer.Option(
+        "2026-04-13",
+        "--reference-date",
+        help="Fecha AAAA-MM-DD de los KPIs de red.",
+    ),
+    top: int = typer.Option(
+        20,
+        "--top",
+        min=1,
+        max=200,
+        help="Cantidad máxima de excepciones por tipo en el reporte.",
+    ),
+) -> None:
+    settings = _settings()
+    try:
+        selected_reference_date = date.fromisoformat(
+            reference_date.strip()
+        )
+    except ValueError:
+        raise typer.BadParameter(
+            "--reference-date debe usar el formato AAAA-MM-DD."
+        ) from None
+    selected_period = period.strip()
+    try:
+        date.fromisoformat(f"{selected_period}-01")
+    except ValueError:
+        raise typer.BadParameter(
+            "--period debe usar el formato AAAA-MM."
+        ) from None
+    selected_day_type = (
+        day_type.strip()
+        .upper()
+        .replace("Á", "A")
+        .replace("É", "E")
+        .replace("Í", "I")
+        .replace("Ó", "O")
+        .replace("Ú", "U")
+    )
+    if selected_day_type not in {"LABORAL", "SABADO", "DOMINGO"}:
+        raise typer.BadParameter(
+            "--day-type debe ser LABORAL, SABADO o DOMINGO."
+        )
+    day_token = selected_day_type.lower()
+    period_token = selected_period.replace("-", "_")
+    date_token = selected_reference_date.isoformat().replace("-", "_")
+    kpi_path = (
+        settings.processed_dir
+        / f"network_kpis_{period_token}_{date_token}_{day_token}.parquet"
+    )
+    try:
+        result = audit_network_exceptions(
+            kpi_path=kpi_path,
+            processed_dir=settings.processed_dir,
+            reports_dir=settings.reports_dir,
+            top_n=top,
+        )
+    except (NetworkExceptionAuditError, OSError, ValueError) as exc:
+        console.print(
+            "[red]No se pudieron auditar las excepciones de red:[/red] "
+            f"{exc}"
+        )
+        raise typer.Exit(code=2) from None
+
+    summary = Table(
+        title=(
+            f"Auditoría de excepciones — {result.day_type} — "
+            f"{result.period} — oferta {result.reference_date}"
+        )
+    )
+    summary.add_column("Métrica")
+    summary.add_column("Valor", justify="right")
+    summary.add_row(
+        "Filas excepcionales",
+        f"{result.exception_rows:,}",
+    )
+    summary.add_row(
+        "Demanda sin salidas",
+        (
+            f"{result.demand_without_supply_rows:,} filas / "
+            f"{_format_number_es(
+                result.demand_without_supply_average_boardings
+            )} subidas promedio / "
+            f"{_format_number_es(
+                result.demand_without_supply_share_of_network_pct,
+                3,
+            )}% de la red"
+        ),
+    )
+    summary.add_row(
+        "Demanda sin salidas con confianza alta",
+        (
+            f"{result.high_confidence_demand_without_supply_rows:,} "
+            "filas / "
+            f"{_format_number_es(
+                result.high_confidence_demand_without_supply_average_boardings
+            )} subidas promedio"
+        ),
+    )
+    summary.add_row(
+        "Oferta sin demanda observada",
+        (
+            f"{result.supply_without_demand_rows:,} filas / "
+            f"{_format_number_es(
+                result.supply_without_demand_scheduled_departures
+            )} salidas / "
+            f"{_format_number_es(
+                result.supply_without_demand_share_of_network_pct,
+                3,
+            )}% de la red"
+        ),
+    )
+    summary.add_row(
+        "Prioridad de auditoría",
+        (
+            f"alta {result.priority_counts['HIGH']:,} / "
+            f"media {result.priority_counts['MEDIUM']:,} / "
+            f"baja {result.priority_counts['LOW']:,}"
+        ),
+    )
+    console.print(summary)
+
+    causes = Table(title="Clasificación diagnóstica")
+    causes.add_column("Excepción")
+    causes.add_column("Código")
+    causes.add_column("Evidencia")
+    causes.add_column("Filas", justify="right")
+    causes.add_column("Subidas", justify="right")
+    causes.add_column("Salidas", justify="right")
+    for row in result.cause_summary:
+        exception_label = (
+            "Demanda sin salidas"
+            if row["exception_type"]
+            == "DEMAND_WITHOUT_SCHEDULED_DEPARTURES"
+            else "Oferta sin demanda"
+        )
+        causes.add_row(
+            exception_label,
+            str(row["probable_cause_code"]),
+            str(row["evidence_level"]),
+            f"{int(row['rows']):,}",
+            _format_number_es(row["average_boardings"]),
+            _format_number_es(row["scheduled_departures"]),
+        )
+    console.print(causes)
+
+    for title, rows, impact_column in (
+        (
+            "Mayor demanda sin salidas",
+            result.top_demand_without_supply,
+            "Subidas",
+        ),
+        (
+            "Mayor oferta sin demanda observada",
+            result.top_supply_without_demand,
+            "Salidas",
+        ),
+    ):
+        ranking = Table(title=title)
+        ranking.add_column("Prioridad")
+        ranking.add_column("Recorrido")
+        ranking.add_column("Sentido", justify="right")
+        ranking.add_column("Destino")
+        ranking.add_column("Período")
+        ranking.add_column("Causa probable")
+        ranking.add_column(impact_column, justify="right")
+        for row in rows:
+            impact = (
+                row["average_boardings"]
+                if impact_column == "Subidas"
+                else row["scheduled_departures"]
+            )
+            ranking.add_row(
+                str(row["audit_priority"]),
+                str(row["route_id"]),
+                str(row["direction_id"]),
+                str(row["destination"]),
+                str(row["period_code"]),
+                str(row["probable_cause_code"]),
+                _format_number_es(impact),
+            )
+        console.print(ranking)
+
+    console.print(
+        "[yellow]Las causas son señales diagnósticas, no demuestran por sí "
+        "solas déficit o exceso de buses. Confirma vigencias, variantes y "
+        "homologación antes de recomendar cambios operacionales.[/yellow]"
+    )
+    console.print(f"Parquet: {result.output_path}")
+    console.print(f"CSV para revisión: {result.csv_path}")
+    console.print(f"Reporte: {result.report_path}")
 
 
 @app.command("network-ranking")
