@@ -290,6 +290,9 @@ def test_project_status_requires_audit_for_network_exceptions(
     (
         config_dir / "route_variant_decisions.csv"
     ).write_text("decision_id\nVAR-TEST\n", encoding="utf-8")
+    (
+        config_dir / "variant_evidence_sources.csv"
+    ).write_text("source_id\nSOURCE-TEST\n", encoding="utf-8")
     _write_json(
         reports_dir
         / "route_variant_decisions_2026_04_2026_04_13_laboral.json",
@@ -302,6 +305,28 @@ def test_project_status_requires_audit_for_network_exceptions(
             "pending_rows": 0,
             "needs_evidence_rows": 0,
             "evidence_changed_rows": 0,
+        },
+    )
+    evidence_stem = (
+        "route_variant_evidence_2026_04_2026_04_13_laboral"
+    )
+    (processed / f"{evidence_stem}.parquet").write_bytes(b"test")
+    (processed / f"{evidence_stem}.csv").write_text(
+        "decision_id\nVAR-TEST\n",
+        encoding="utf-8",
+    )
+    _write_json(
+        reports_dir / f"{evidence_stem}.json",
+        {
+            "period": "2026-04",
+            "reference_date": "2026-04-13",
+            "day_type": "LABORAL",
+            "automatic_decision_allowed": False,
+            "decision_rows": 1,
+            "ready_for_human_review_rows": 0,
+            "needs_evidence_rows": 1,
+            "gtfs_temporal_gap_days": 82,
+            "overall_status": "NEEDS_EVIDENCE",
         },
     )
     override_stem = (
@@ -347,6 +372,7 @@ def test_project_status_requires_audit_for_network_exceptions(
                 "variants",
                 "variant_candidates",
                 "variant_decisions",
+                "variant_evidence",
                 "variant_overrides",
                 "variant_override_proposals",
             )

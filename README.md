@@ -414,9 +414,12 @@ data/processed/network_exceptions_AAAA_MM_AAAA_MM_DD_tipo_dia.parquet
 data/processed/network_exceptions_AAAA_MM_AAAA_MM_DD_tipo_dia.csv
 data/processed/route_variant_candidates_AAAA_MM_AAAA_MM_DD_tipo_dia.parquet
 data/processed/route_variant_candidates_AAAA_MM_AAAA_MM_DD_tipo_dia.csv
+data/processed/route_variant_evidence_AAAA_MM_AAAA_MM_DD_tipo_dia.parquet
+data/processed/route_variant_evidence_AAAA_MM_AAAA_MM_DD_tipo_dia.csv
 data/processed/route_variant_override_proposals_AAAA_MM_AAAA_MM_DD_tipo_dia.parquet
 data/processed/route_variant_override_proposals_AAAA_MM_AAAA_MM_DD_tipo_dia.csv
 config/route_variant_decisions.csv
+config/variant_evidence_sources.csv
 data/processed/route_load_profile_AAAA_MM_recorrido_tipo_dia.parquet
 reports/data_quality_report.json
 reports/demand_quality_report.json
@@ -434,6 +437,7 @@ reports/network_kpis_AAAA_MM_AAAA_MM_DD_tipo_dia.json
 reports/network_exceptions_AAAA_MM_AAAA_MM_DD_tipo_dia.json
 reports/route_variant_candidates_AAAA_MM_AAAA_MM_DD_tipo_dia.json
 reports/route_variant_decisions_AAAA_MM_AAAA_MM_DD_tipo_dia.json
+reports/route_variant_evidence_AAAA_MM_AAAA_MM_DD_tipo_dia.json
 reports/route_variant_override_proposals_AAAA_MM_AAAA_MM_DD_tipo_dia.json
 reports/network_ranking_AAAA_MM_AAAA_MM_DD_tipo_dia_*.json
 reports/route_load_profile_AAAA_MM_recorrido_tipo_dia.json
@@ -575,7 +579,52 @@ el score, los destinos, el trazado o las excepciones después de una decisión,
 el registro marca `candidate_evidence_changed=True` y obliga a revisar la
 decisión nuevamente.
 
-## 22. Simular propuestas de override
+## 22. Auditar evidencia de las variantes
+
+Construye un expediente separado sin modificar las decisiones:
+
+```powershell
+python -m redopt.cli audit-variant-evidence --period 2026-04 --reference-date 2026-04-13 --day-type LABORAL
+```
+
+El comando contrasta cada decisión con:
+
+- códigos técnicos de la homologación de Etapas;
+- códigos, unidades de negocio y vigencia del Programa de Operación;
+- excepciones de oferta y demanda por período;
+- vigencia declarada en `feed_info.txt`;
+- fuentes oficiales registradas en
+  `config/variant_evidence_sources.csv`.
+
+Para abril de 2026 el resultado vigente es conservador:
+
+- el snapshot operacional cubre el 13 de abril;
+- el GTFS disponible es `V166.20260704`, comienza el 4 de julio y tiene una
+  brecha de 82 días respecto de la fecha analizada;
+- `210e` y `210v` usan `1910e` y `1910v`, respectivamente;
+- `506e` y `506v` usan `1506e` y `506v`, respectivamente;
+- los códigos de demanda observados respaldan el servicio fuente, no el
+  servicio destino.
+
+Por lo anterior, las cuatro filas quedan recomendadas como
+`NEEDS_EVIDENCE`. Esto no demuestra que el override sea falso; demuestra que
+los datos actuales no autorizan aplicarlo. Se necesita una regla oficial
+DTPM/AFC que vincule los códigos de Etapas con la variante destino en los
+períodos cuestionados y un GTFS o trazado vigente para la fecha de referencia.
+
+Los resultados se guardan en:
+
+```text
+data/processed/route_variant_evidence_AAAA_MM_AAAA_MM_DD_tipo_dia.parquet
+data/processed/route_variant_evidence_AAAA_MM_AAAA_MM_DD_tipo_dia.csv
+reports/route_variant_evidence_AAAA_MM_AAAA_MM_DD_tipo_dia.json
+```
+
+`suggested_decision_status` es sólo una recomendación. El expediente conserva
+`automatic_decision_allowed=False` y nunca edita
+`config/route_variant_decisions.csv`.
+
+## 23. Simular propuestas de override
 
 Genera una propuesta separada y de sólo lectura:
 
@@ -622,7 +671,7 @@ Todas las filas mantienen `proposal_only=True` y
 `automatic_application_allowed=False`. El comando no modifica
 `stage_service_crosswalk`, los KPIs ni la demanda.
 
-## 23. Criterios de éxito
+## 24. Criterios de éxito
 
 - Cero errores críticos en la validación.
 - Catálogo de recorridos generado.
@@ -638,16 +687,19 @@ Todas las filas mantienen `proposal_only=True` y
 - Excepciones de oferta y demanda clasificadas y reconciliadas.
 - Variantes puntuadas sin reasignación automática de demanda.
 - Decisiones humanas versionadas, trazables y estructuralmente válidas.
+- Evidencia temporal y técnica auditada sin decisión automática.
 - Overrides simulados por período sin aplicación automática.
 - Ranking de red reproducible con filtros de calidad y confianza.
 - Perfil de carga con balance final cero y cobertura de secuencia explícita.
 - Resultados reproducibles desde cero.
 
-## 24. Siguiente etapa
+## 25. Siguiente etapa
 
-Revisar las cuatro filas pendientes con información operacional verificable.
-Cuando exista una aprobación de override, volver a ejecutar la simulación,
-revisar el impacto por período y definir un segundo control humano para aceptar
-o rechazar cada propuesta. Sólo después se podrá construir un consumidor de
-overlays explícitamente aprobados. Luego se modelarán recorridos circulares y
-se incorporarán regularidad real, velocidades, calendario y eventos.
+Obtener un GTFS histórico o trazado oficial vigente al 13 de abril de 2026 y
+una regla DTPM/AFC que confirme si los códigos técnicos observados deben
+atribuirse a `210v` o `506v` fuera de los horarios de las variantes `e`.
+Mientras esas fuentes no existan, conservar las cuatro decisiones como
+`PENDING` o registrar `NEEDS_EVIDENCE`, siempre con revisor, fecha y
+fundamento. Sólo una decisión sustentada podrá alimentar la simulación de
+overrides. Luego se modelarán recorridos circulares y se incorporarán
+regularidad real, velocidades, calendario y eventos.

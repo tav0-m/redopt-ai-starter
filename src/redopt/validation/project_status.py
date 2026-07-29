@@ -1110,6 +1110,198 @@ def build_project_status(
             dependencies=[variant_path, decision_path],
             label="Reporte de decisiones",
         )
+        evidence_stem = (
+            f"route_variant_evidence_{period_token}_{date_token}_"
+            f"{day_token}"
+        )
+        evidence_path = processed_dir / f"{evidence_stem}.parquet"
+        evidence_csv_path = processed_dir / f"{evidence_stem}.csv"
+        evidence_report_path = reports_dir / f"{evidence_stem}.json"
+        evidence_sources_path = (
+            project_root / "config" / "variant_evidence_sources.csv"
+        )
+        checks.file(
+            "governance.variant_evidence_sources",
+            "gobernanza",
+            evidence_sources_path,
+            "registro de fuentes de evidencia",
+        )
+        checks.file(
+            "processed.variant_evidence",
+            "procesados",
+            evidence_path,
+            "expediente de evidencia de variantes",
+        )
+        checks.file(
+            "processed.variant_evidence_csv",
+            "procesados",
+            evidence_csv_path,
+            "CSV de evidencia de variantes",
+        )
+        evidence_report = _load_json(
+            evidence_report_path,
+            checks,
+            key="report.variant_evidence",
+            label="reporte de evidencia de variantes",
+        )
+        if evidence_report:
+            for field, expected, key, label in (
+                (
+                    "period",
+                    selected_period,
+                    "alignment.variant_evidence_period",
+                    "Período de evidencia",
+                ),
+                (
+                    "reference_date",
+                    selected_reference_date,
+                    "alignment.variant_evidence_date",
+                    "Fecha de evidencia",
+                ),
+                (
+                    "day_type",
+                    selected_day_type,
+                    "alignment.variant_evidence_day",
+                    "Tipo de día de evidencia",
+                ),
+                (
+                    "automatic_decision_allowed",
+                    "False",
+                    "safety.variant_evidence_no_auto_decision",
+                    "Decisión automática desde evidencia",
+                ),
+            ):
+                _check_exact_value(
+                    checks,
+                    key=key,
+                    category=(
+                        "seguridad"
+                        if key.startswith("safety.")
+                        else "alineación"
+                    ),
+                    report=evidence_report,
+                    field=field,
+                    expected=str(expected),
+                    label=label,
+                )
+            try:
+                evidence_rows = int(
+                    evidence_report.get("decision_rows")
+                )
+                ready_evidence = int(
+                    evidence_report.get(
+                        "ready_for_human_review_rows"
+                    )
+                )
+                missing_evidence = int(
+                    evidence_report.get("needs_evidence_rows")
+                )
+                gtfs_gap = int(
+                    evidence_report.get("gtfs_temporal_gap_days")
+                )
+            except (TypeError, ValueError):
+                evidence_rows = -1
+                ready_evidence = -1
+                missing_evidence = -1
+                gtfs_gap = -1
+            evidence_status = str(
+                evidence_report.get("overall_status", "")
+            )
+            evidence_consistent = (
+                evidence_rows >= 0
+                and ready_evidence >= 0
+                and missing_evidence >= 0
+                and ready_evidence + missing_evidence == evidence_rows
+                and (
+                    (
+                        evidence_status == "NEEDS_EVIDENCE"
+                        and missing_evidence > 0
+                    )
+                    or (
+                        evidence_status == "READY_FOR_HUMAN_REVIEW"
+                        and missing_evidence == 0
+                    )
+                )
+            )
+            checks.add(
+                "quality.variant_evidence",
+                "gobernanza",
+                "PASS" if evidence_consistent else "FAIL",
+                (
+                    "El expediente mantiene conteos y estado "
+                    "consistentes."
+                    if evidence_consistent
+                    else (
+                        "El expediente tiene conteos o un estado "
+                        "inconsistentes."
+                    )
+                ),
+                actual={
+                    "overall_status": evidence_status,
+                    "decision_rows": evidence_rows,
+                    "ready_for_human_review_rows": ready_evidence,
+                    "needs_evidence_rows": missing_evidence,
+                },
+                expected={
+                    "ready_plus_needs": "decision_rows",
+                    "allowed_statuses": [
+                        "NEEDS_EVIDENCE",
+                        "READY_FOR_HUMAN_REVIEW",
+                    ],
+                },
+            )
+            checks.add(
+                "governance.variant_evidence_readiness",
+                "gobernanza",
+                (
+                    "FAIL"
+                    if not evidence_consistent
+                    else "WARN"
+                    if missing_evidence > 0
+                    else "PASS"
+                ),
+                (
+                    f"{missing_evidence} decisiones requieren nueva "
+                    f"evidencia; brecha temporal GTFS: {gtfs_gap} días."
+                    if evidence_consistent and missing_evidence > 0
+                    else (
+                        "Todas las decisiones están listas para revisión "
+                        "humana, no para aprobación automática."
+                        if evidence_consistent
+                        else "No se pudo validar la preparación probatoria."
+                    )
+                ),
+                actual={
+                    "needs_evidence_rows": missing_evidence,
+                    "gtfs_temporal_gap_days": gtfs_gap,
+                },
+                expected={
+                    "needs_evidence_rows": 0,
+                    "gtfs_temporal_gap_days": 0,
+                },
+            )
+        evidence_dependencies = [
+            decision_path,
+            crosswalk_path,
+            supply_path,
+            network_path,
+            gtfs_dir / "feed_info.txt",
+            evidence_sources_path,
+        ]
+        _check_freshness(
+            checks,
+            key="freshness.variant_evidence_data",
+            output_path=evidence_path,
+            dependencies=evidence_dependencies,
+            label="Expediente de evidencia",
+        )
+        _check_freshness(
+            checks,
+            key="freshness.variant_evidence_report",
+            output_path=evidence_report_path,
+            dependencies=evidence_dependencies,
+            label="Reporte de evidencia",
+        )
         override_stem = (
             f"route_variant_override_proposals_{period_token}_"
             f"{date_token}_{day_token}"

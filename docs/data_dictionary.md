@@ -324,6 +324,40 @@ Registro humano versionado de candidatos `REVIEW_VARIANT_CROSSWALK`.
 El registro no es un crosswalk corregido y ninguna fila se aplica
 automáticamente.
 
+## route_variant_evidence_AAAA_MM_AAAA_MM_DD_tipo_dia.parquet
+
+Expediente reproducible que contrasta cada decisión activa con la homologación,
+la oferta, los KPIs, la vigencia GTFS y el registro de fuentes oficiales.
+
+| Campo | Uso |
+|---|---|
+| source_route_id / target_route_id | Dirección del posible ajuste analizado |
+| source_supply_ts_codes / target_supply_ts_codes | Códigos técnicos oficiales de oferta |
+| demand_matched_ts_codes | Códigos a los que está homologada la demanda |
+| demand_codes_support_source | La demanda respalda el código del recorrido fuente |
+| demand_codes_support_target | Existe soporte técnico explícito para el destino |
+| official_technical_services_are_distinct | Los códigos oficiales de ambos servicios no coinciden |
+| operations_snapshot_covers_reference_date | Vigencia operacional cubre la fecha analizada |
+| gtfs_feed_covers_reference_date | El feed GTFS cubre la fecha analizada |
+| gtfs_temporal_gap_days | Distancia entre la fecha y la vigencia GTFS |
+| official_source_ids | Referencias de `config/variant_evidence_sources.csv` |
+| evidence_blockers | Brechas que impiden completar la revisión |
+| evidence_readiness | `NEEDS_EVIDENCE` o `READY_FOR_HUMAN_REVIEW` |
+| suggested_decision_status | Recomendación, nunca una decisión aplicada |
+| required_next_evidence | Evidencia adicional necesaria |
+| automatic_decision_allowed | Contrato de seguridad; siempre `False` |
+
+El expediente no modifica el registro humano. Una fila
+`READY_FOR_HUMAN_REVIEW` todavía requiere que una persona documente y firme su
+decisión.
+
+## config/variant_evidence_sources.csv
+
+Registro versionado de referencias oficiales DTPM y Red Movilidad. Incluye
+editor, tipo de fuente, URL, fecha observada, alcance temporal y afirmación que
+respalda. Las páginas de referencia no reemplazan una copia histórica del
+GTFS ni una regla técnica de códigos AFC.
+
 ## route_variant_override_proposals_AAAA_MM_AAAA_MM_DD_tipo_dia.parquet
 
 Simulación de posibles overlays de homologación. Cada fila corresponde a una

@@ -1,0 +1,7 @@
+source_id,route_family,publisher,source_type,url,source_date,observed_at,temporal_scope,supports
+DTPM-GTFS-20260704,ALL,DTPM,MACHINE_DATA,https://www.dtpm.cl/descargas/gtfs/GTFS_20260704.zip,2026-07-04,2026-07-28,2026-07-04 a 2026-12-31,Feed GTFS descargado y versionado
+DTPM-OPS-20260704,ALL,DTPM,MACHINE_DATA,https://www.dtpm.cl/descargas/poss26/16-Consolidado-Parametros-2026-07-04.xlsx,2026-07-04,2026-07-28,Contiene snapshot 2026-03-21 a 2026-04-17,Programa de Operacion y codigos tecnicos
+RED-210E-20251128,210,Red Movilidad,OFFICIAL_PAGE,https://www.red.cl/red-comunica/ajuste-en-malla-de-recorridos-205c-cambia-de-nombre-y-extiende-horario-y-210e-suma-paradas/,2025-11-28,2026-07-28,Desde 2025-12-01,Horario punta y destinos oficiales de 210e
+RED-210V-NIGHT,210,Red Movilidad,OFFICIAL_PAGE,https://www.red.cl/mapas-y-horarios/bus/malla-nocturna/,,2026-07-28,Pagina vigente consultada,Operacion continua publicada para 210v
+RED-506-FAMILY-20191015,506,Red Movilidad,OFFICIAL_PAGE,https://www.red.cl/red-comunica/mejoras-del-sistema/se-inicia-operacion-de-nuevos-183-buses-electricos-y-se-inaugura-primer-electroterminal-de-latinoamerica/,2019-10-15,2026-07-28,Antecedente historico,Existencia separada de 506e y 506v
+RED-506V-ROUTE,506,Red Movilidad,OFFICIAL_PAGE,https://www.red.cl/red-comunica/maraton-de-santiago-2025-conoce-los-desvios-que-tendran-los-recorridos-de-buses-de-red-movilidad-este-domingo/,,2026-07-28,Referencia de trazado 2025,Extremos publicados de 506v

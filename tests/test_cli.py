@@ -162,6 +162,18 @@ def test_prepare_variant_decisions_is_registered() -> None:
     assert "--day-type" in result.stdout
 
 
+def test_audit_variant_evidence_is_registered() -> None:
+    result = runner.invoke(
+        app,
+        ["audit-variant-evidence", "--help"],
+    )
+
+    assert result.exit_code == 0
+    assert "--period" in result.stdout
+    assert "--reference-date" in result.stdout
+    assert "--day-type" in result.stdout
+
+
 def test_propose_variant_overrides_is_registered() -> None:
     result = runner.invoke(
         app,
