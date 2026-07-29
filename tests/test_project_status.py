@@ -304,6 +304,28 @@ def test_project_status_requires_audit_for_network_exceptions(
             "evidence_changed_rows": 0,
         },
     )
+    override_stem = (
+        "route_variant_override_proposals_"
+        "2026_04_2026_04_13_laboral"
+    )
+    (processed / f"{override_stem}.parquet").write_bytes(b"test")
+    (processed / f"{override_stem}.csv").write_text(
+        "proposal_id\n",
+        encoding="utf-8",
+    )
+    _write_json(
+        reports_dir / f"{override_stem}.json",
+        {
+            "period": "2026-04",
+            "reference_date": "2026-04-13",
+            "day_type": "LABORAL",
+            "proposal_only": True,
+            "automatic_application_allowed": False,
+            "status": "BLOCKED_PENDING_GOVERNANCE",
+            "proposal_rows": 0,
+            "applicable_override_decisions": 0,
+        },
+    )
 
     audited = build_project_status(
         project_root=workspace_tmp_path,
@@ -325,6 +347,8 @@ def test_project_status_requires_audit_for_network_exceptions(
                 "variants",
                 "variant_candidates",
                 "variant_decisions",
+                "variant_overrides",
+                "variant_override_proposals",
             )
         )
     }

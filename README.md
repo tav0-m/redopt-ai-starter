@@ -414,6 +414,8 @@ data/processed/network_exceptions_AAAA_MM_AAAA_MM_DD_tipo_dia.parquet
 data/processed/network_exceptions_AAAA_MM_AAAA_MM_DD_tipo_dia.csv
 data/processed/route_variant_candidates_AAAA_MM_AAAA_MM_DD_tipo_dia.parquet
 data/processed/route_variant_candidates_AAAA_MM_AAAA_MM_DD_tipo_dia.csv
+data/processed/route_variant_override_proposals_AAAA_MM_AAAA_MM_DD_tipo_dia.parquet
+data/processed/route_variant_override_proposals_AAAA_MM_AAAA_MM_DD_tipo_dia.csv
 config/route_variant_decisions.csv
 data/processed/route_load_profile_AAAA_MM_recorrido_tipo_dia.parquet
 reports/data_quality_report.json
@@ -432,6 +434,7 @@ reports/network_kpis_AAAA_MM_AAAA_MM_DD_tipo_dia.json
 reports/network_exceptions_AAAA_MM_AAAA_MM_DD_tipo_dia.json
 reports/route_variant_candidates_AAAA_MM_AAAA_MM_DD_tipo_dia.json
 reports/route_variant_decisions_AAAA_MM_AAAA_MM_DD_tipo_dia.json
+reports/route_variant_override_proposals_AAAA_MM_AAAA_MM_DD_tipo_dia.json
 reports/network_ranking_AAAA_MM_AAAA_MM_DD_tipo_dia_*.json
 reports/route_load_profile_AAAA_MM_recorrido_tipo_dia.json
 reports/maps/*.html
@@ -572,7 +575,54 @@ el score, los destinos, el trazado o las excepciones después de una decisión,
 el registro marca `candidate_evidence_changed=True` y obliga a revisar la
 decisión nuevamente.
 
-## 22. Criterios de éxito
+## 22. Simular propuestas de override
+
+Genera una propuesta separada y de sólo lectura:
+
+```powershell
+python -m redopt.cli propose-variant-overrides --period 2026-04 --reference-date 2026-04-13 --day-type LABORAL
+```
+
+El comando acepta exclusivamente decisiones activas y vigentes con:
+
+```text
+decision_status=APPROVED
+approved_scope=CROSSWALK_OVERRIDE_CANDIDATE
+candidate_evidence_changed=False
+automatic_reassignment_allowed=False
+```
+
+La simulación opera por `recorrido + sentido + período`. Esto evita reemplazar
+globalmente una variante que sí puede tener oferta válida en otros horarios.
+Para cada propuesta calcula:
+
+- recorrido fuente con demanda sin salidas;
+- recorrido destino con salidas sin demanda observada;
+- códigos técnicos actualmente homologados al recorrido fuente;
+- abordajes promedio que se transferirían;
+- abordajes por salida e intensidad de capacidad proyectados;
+- revisor, evidencia, fundamento y vigencia de la decisión.
+
+Los resultados se guardan en:
+
+```text
+data/processed/route_variant_override_proposals_AAAA_MM_AAAA_MM_DD_tipo_dia.parquet
+data/processed/route_variant_override_proposals_AAAA_MM_AAAA_MM_DD_tipo_dia.csv
+reports/route_variant_override_proposals_AAAA_MM_AAAA_MM_DD_tipo_dia.json
+```
+
+Estados del reporte:
+
+- `BLOCKED_PENDING_GOVERNANCE`: hay decisiones pendientes y se genera una
+  propuesta vacía.
+- `NO_APPLICABLE_OVERRIDES`: no existen aprobaciones vigentes para evaluar.
+- `READY_FOR_REVIEW`: existen filas simuladas que todavía requieren revisión.
+
+Todas las filas mantienen `proposal_only=True` y
+`automatic_application_allowed=False`. El comando no modifica
+`stage_service_crosswalk`, los KPIs ni la demanda.
+
+## 23. Criterios de éxito
 
 - Cero errores críticos en la validación.
 - Catálogo de recorridos generado.
@@ -588,15 +638,16 @@ decisión nuevamente.
 - Excepciones de oferta y demanda clasificadas y reconciliadas.
 - Variantes puntuadas sin reasignación automática de demanda.
 - Decisiones humanas versionadas, trazables y estructuralmente válidas.
+- Overrides simulados por período sin aplicación automática.
 - Ranking de red reproducible con filtros de calidad y confianza.
 - Perfil de carga con balance final cero y cobertura de secuencia explícita.
 - Resultados reproducibles desde cero.
 
-## 23. Siguiente etapa
+## 24. Siguiente etapa
 
 Revisar las cuatro filas pendientes con información operacional verificable.
-Después se construirá un generador de overrides que acepte exclusivamente
-decisiones `APPROVED` con alcance `CROSSWALK_OVERRIDE_CANDIDATE`, produzca una
-propuesta separada y mida su impacto antes de modificar cualquier
-homologación. Luego se modelarán recorridos circulares y se incorporarán
-regularidad real, velocidades, calendario y eventos.
+Cuando exista una aprobación de override, volver a ejecutar la simulación,
+revisar el impacto por período y definir un segundo control humano para aceptar
+o rechazar cada propuesta. Sólo después se podrá construir un consumidor de
+overlays explícitamente aprobados. Luego se modelarán recorridos circulares y
+se incorporarán regularidad real, velocidades, calendario y eventos.

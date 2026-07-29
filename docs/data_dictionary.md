@@ -323,3 +323,30 @@ Registro humano versionado de candidatos `REVIEW_VARIANT_CROSSWALK`.
 
 El registro no es un crosswalk corregido y ninguna fila se aplica
 automáticamente.
+
+## route_variant_override_proposals_AAAA_MM_AAAA_MM_DD_tipo_dia.parquet
+
+Simulación de posibles overlays de homologación. Cada fila corresponde a una
+decisión aprobada, un sentido y un período operacional. No modifica el
+crosswalk vigente.
+
+| Campo | Uso |
+|---|---|
+| proposal_id | Identificador determinístico de decisión y período |
+| source_route_id | Recorrido que actualmente concentra demanda sin oferta |
+| proposed_route_id | Recorrido con oferta al que se propone evaluar la demanda |
+| direction_id / period_code | Alcance temporal exacto de la simulación |
+| source_technical_service_codes | Códigos técnicos homologados al recorrido fuente |
+| current_source_average_boardings | Demanda promedio antes de la simulación |
+| current_target_scheduled_departures | Salidas del recorrido destino |
+| projected_average_boardings_transferred | Demanda que se simula transferir |
+| projected_target_boardings_per_departure | Abordajes por salida simulados |
+| projected_target_capacity_intensity_pct | Intensidad de capacidad simulada |
+| proposal_status | Siempre `REVIEW_REQUIRED` cuando existe una propuesta |
+| proposal_only | Contrato de seguridad; siempre `True` |
+| automatic_application_allowed | Contrato de seguridad; siempre `False` |
+
+Una propuesta sólo puede originarse en una decisión `APPROVED` con alcance
+`CROSSWALK_OVERRIDE_CANDIDATE`, vigente y sin cambios posteriores en su
+evidencia. El CSV equivalente facilita la revisión humana y el JSON resume el
+impacto agregado.

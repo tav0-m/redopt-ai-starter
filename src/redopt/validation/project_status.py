@@ -1110,6 +1110,176 @@ def build_project_status(
             dependencies=[variant_path, decision_path],
             label="Reporte de decisiones",
         )
+        override_stem = (
+            f"route_variant_override_proposals_{period_token}_"
+            f"{date_token}_{day_token}"
+        )
+        override_path = processed_dir / f"{override_stem}.parquet"
+        override_csv_path = processed_dir / f"{override_stem}.csv"
+        override_report_path = reports_dir / f"{override_stem}.json"
+        checks.file(
+            "processed.variant_override_proposals",
+            "procesados",
+            override_path,
+            "propuestas de override",
+        )
+        checks.file(
+            "processed.variant_override_proposals_csv",
+            "procesados",
+            override_csv_path,
+            "CSV de propuestas de override",
+        )
+        override_report = _load_json(
+            override_report_path,
+            checks,
+            key="report.variant_override_proposals",
+            label="reporte de propuestas de override",
+        )
+        if override_report:
+            for field, expected, key, label in (
+                (
+                    "period",
+                    selected_period,
+                    "alignment.variant_overrides_period",
+                    "Período de propuestas",
+                ),
+                (
+                    "reference_date",
+                    selected_reference_date,
+                    "alignment.variant_overrides_date",
+                    "Fecha de propuestas",
+                ),
+                (
+                    "day_type",
+                    selected_day_type,
+                    "alignment.variant_overrides_day",
+                    "Tipo de día de propuestas",
+                ),
+                (
+                    "proposal_only",
+                    "True",
+                    "safety.variant_overrides_proposal_only",
+                    "Modo propuesta",
+                ),
+                (
+                    "automatic_application_allowed",
+                    "False",
+                    "safety.variant_overrides_no_application",
+                    "Aplicación automática de overrides",
+                ),
+            ):
+                _check_exact_value(
+                    checks,
+                    key=key,
+                    category=(
+                        "seguridad"
+                        if key.startswith("safety.")
+                        else "alineación"
+                    ),
+                    report=override_report,
+                    field=field,
+                    expected=str(expected),
+                    label=label,
+                )
+            override_status = str(
+                override_report.get("status", "")
+            )
+            try:
+                proposal_rows = int(
+                    override_report.get("proposal_rows")
+                )
+                applicable_decisions = int(
+                    override_report.get(
+                        "applicable_override_decisions"
+                    )
+                )
+            except (TypeError, ValueError):
+                proposal_rows = -1
+                applicable_decisions = -1
+            allowed_statuses = {
+                "BLOCKED_PENDING_GOVERNANCE",
+                "NO_APPLICABLE_OVERRIDES",
+                "READY_FOR_REVIEW",
+            }
+            status_consistent = (
+                override_status in allowed_statuses
+                and proposal_rows >= 0
+                and applicable_decisions >= 0
+                and (
+                    (
+                        override_status == "READY_FOR_REVIEW"
+                        and proposal_rows > 0
+                        and applicable_decisions > 0
+                    )
+                    or (
+                        override_status
+                        != "READY_FOR_REVIEW"
+                        and proposal_rows == 0
+                    )
+                )
+            )
+            checks.add(
+                "quality.variant_override_proposals",
+                "gobernanza",
+                "PASS" if status_consistent else "FAIL",
+                (
+                    "El generador respetó el bloqueo de gobernanza y "
+                    "produjo un artefacto consistente."
+                    if status_consistent
+                    else (
+                        "El reporte de propuestas tiene un estado o "
+                        "conteos inconsistentes."
+                    )
+                ),
+                actual={
+                    "status": override_status,
+                    "proposal_rows": proposal_rows,
+                    "applicable_override_decisions": (
+                        applicable_decisions
+                    ),
+                },
+                expected={
+                    "allowed_statuses": sorted(allowed_statuses),
+                    "proposal_rows": (
+                        "> 0 sólo para READY_FOR_REVIEW"
+                    ),
+                },
+            )
+            checks.add(
+                "governance.variant_override_proposals_review",
+                "gobernanza",
+                "WARN" if proposal_rows > 0 else "PASS",
+                (
+                    f"Hay {proposal_rows} propuestas que requieren "
+                    "revisión humana antes de cualquier aplicación."
+                    if proposal_rows > 0
+                    else (
+                        "No hay propuestas pendientes de revisión; el "
+                        "bloqueo de gobernanza se mantiene."
+                    )
+                ),
+                actual=proposal_rows,
+                expected=0,
+            )
+        override_dependencies = [
+            decision_path,
+            crosswalk_path,
+            network_path,
+        ]
+        _check_freshness(
+            checks,
+            key="freshness.variant_override_proposals_data",
+            output_path=override_path,
+            dependencies=override_dependencies,
+            label="Dataset de propuestas de override",
+        )
+        _check_freshness(
+            checks,
+            key="freshness.variant_override_proposals_report",
+            output_path=override_report_path,
+            dependencies=override_dependencies,
+            label="Reporte de propuestas de override",
+        )
 
     selected_profile_route = (
         profile_route.strip() if profile_route else None

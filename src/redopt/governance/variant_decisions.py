@@ -338,7 +338,7 @@ def _parse_iso_date(
         return None
 
 
-def _validate_decisions(
+def validate_variant_decisions(
     decisions: pd.DataFrame,
 ) -> list[dict[str, str]]:
     errors: list[dict[str, str]] = []
@@ -555,7 +555,7 @@ def prepare_variant_decisions(
         kind="stable",
     ).reset_index(drop=True)
 
-    validation_errors = _validate_decisions(decisions)
+    validation_errors = validate_variant_decisions(decisions)
     invalid_ids = {
         error["decision_id"]
         for error in validation_errors

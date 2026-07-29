@@ -43,6 +43,10 @@ from redopt.governance.variant_decisions import (
     VariantDecisionError,
     prepare_variant_decisions,
 )
+from redopt.governance.variant_overrides import (
+    VariantOverrideError,
+    propose_variant_overrides,
+)
 from redopt.ingestion.demand import (
     DemandValidationError,
     ingest_demand_workbook,
@@ -2311,6 +2315,141 @@ def prepare_variant_decisions_command(
     )
     if result.overall_status == "FAIL":
         raise typer.Exit(code=2)
+
+
+@app.command("propose-variant-overrides")
+def propose_variant_overrides_command(
+    day_type: str = typer.Option(
+        "LABORAL",
+        "--day-type",
+        help="LABORAL, SABADO o DOMINGO.",
+    ),
+    period: str = typer.Option(
+        "2026-04",
+        "--period",
+        help="Período AAAA-MM de los KPIs y decisiones.",
+    ),
+    reference_date: str = typer.Option(
+        "2026-04-13",
+        "--reference-date",
+        help="Fecha AAAA-MM-DD de la homologación y los KPIs.",
+    ),
+) -> None:
+    settings = _settings()
+    selected_period = period.strip()
+    try:
+        date.fromisoformat(f"{selected_period}-01")
+    except ValueError:
+        raise typer.BadParameter(
+            "--period debe usar el formato AAAA-MM."
+        ) from None
+    try:
+        selected_reference_date = date.fromisoformat(
+            reference_date.strip()
+        )
+    except ValueError:
+        raise typer.BadParameter(
+            "--reference-date debe usar el formato AAAA-MM-DD."
+        ) from None
+    selected_day_type = (
+        day_type.strip()
+        .upper()
+        .replace("Á", "A")
+        .replace("É", "E")
+        .replace("Í", "I")
+        .replace("Ó", "O")
+        .replace("Ú", "U")
+    )
+    if selected_day_type not in {"LABORAL", "SABADO", "DOMINGO"}:
+        raise typer.BadParameter(
+            "--day-type debe ser LABORAL, SABADO o DOMINGO."
+        )
+    period_token = selected_period.replace("-", "_")
+    date_token = selected_reference_date.isoformat().replace("-", "_")
+    day_token = selected_day_type.lower()
+    try:
+        result = propose_variant_overrides(
+            decision_path=(
+                settings.project_root
+                / "config"
+                / "route_variant_decisions.csv"
+            ),
+            crosswalk_path=(
+                settings.processed_dir
+                / f"stage_service_crosswalk_{date_token}.parquet"
+            ),
+            network_kpi_path=(
+                settings.processed_dir
+                / (
+                    f"network_kpis_{period_token}_{date_token}_"
+                    f"{day_token}.parquet"
+                )
+            ),
+            processed_dir=settings.processed_dir,
+            reports_dir=settings.reports_dir,
+        )
+    except (VariantOverrideError, OSError, ValueError) as exc:
+        console.print(
+            "[red]No se pudo generar la propuesta de overrides:[/red] "
+            f"{exc}"
+        )
+        raise typer.Exit(code=2) from None
+
+    summary = Table(
+        title=(
+            f"Propuestas de override — {result.day_type} — "
+            f"{result.period}"
+        )
+    )
+    summary.add_column("Métrica")
+    summary.add_column("Valor", justify="right")
+    summary.add_row("Decisiones activas", f"{result.active_decisions:,}")
+    summary.add_row("Pendientes", f"{result.pending_decisions:,}")
+    summary.add_row(
+        "Aprobadas para evaluar",
+        f"{result.approved_override_decisions:,}",
+    )
+    summary.add_row(
+        "Aprobaciones vigentes",
+        f"{result.applicable_override_decisions:,}",
+    )
+    summary.add_row("Filas propuestas", f"{result.proposal_rows:,}")
+    summary.add_row(
+        "Abordajes promedio simulados",
+        _format_number_es(
+            result.projected_average_boardings_transferred,
+            4,
+        ),
+    )
+    summary.add_row(
+        "Intensidad máxima proyectada",
+        (
+            "N/D"
+            if result.maximum_projected_capacity_intensity_pct is None
+            else (
+                f"{_format_number_es(
+                    result.maximum_projected_capacity_intensity_pct,
+                    4,
+                )}%"
+            )
+        ),
+    )
+    summary.add_row("Estado", result.status)
+    console.print(summary)
+    console.print(f"Parquet: {result.output_path}")
+    console.print(f"CSV: {result.csv_path}")
+    console.print(f"Reporte: {result.report_path}")
+    if result.status == "BLOCKED_PENDING_GOVERNANCE":
+        console.print(
+            "[yellow]No se generaron propuestas porque las decisiones "
+            "siguen pendientes. Éste es el bloqueo de seguridad "
+            "esperado.[/yellow]"
+        )
+    console.print(
+        "[yellow]El resultado es sólo una simulación para revisión. "
+        "No modifica la homologación ni aplica cambios "
+        "automáticamente.[/yellow]"
+    )
 
 
 @app.command("network-ranking")
