@@ -18,9 +18,15 @@ def _write_healthy_project(path: Path) -> tuple[Path, Path]:
     raw_gtfs = data_dir / "raw" / "gtfs"
     processed = data_dir / "processed"
     reports = path / "reports"
+    config = path / "config"
     raw_gtfs.mkdir(parents=True)
     processed.mkdir(parents=True)
     reports.mkdir()
+    config.mkdir()
+    (config / "gtfs_snapshots.csv").write_text(
+        "snapshot_id\nTEST\n",
+        encoding="utf-8",
+    )
 
     for filename in (
         "routes.txt",
@@ -29,6 +35,13 @@ def _write_healthy_project(path: Path) -> tuple[Path, Path]:
         "stop_times.txt",
     ):
         (raw_gtfs / filename).write_text("test", encoding="utf-8")
+    (raw_gtfs / "feed_info.txt").write_text(
+        (
+            "feed_version,feed_start_date,feed_end_date\n"
+            "VTEST,20260321,20261231\n"
+        ),
+        encoding="utf-8",
+    )
 
     for filename in (
         "route_catalog.csv",
@@ -129,6 +142,11 @@ def test_project_status_passes_all_critical_controls(
         for check in result.checks
         if check["status"] == "FAIL"
     ]
+    assert any(
+        check["key"] == "gtfs.temporal_snapshot"
+        and check["status"] == "PASS"
+        for check in result.checks
+    )
 
 
 def test_project_status_fails_when_required_artifact_is_missing(
@@ -286,7 +304,7 @@ def test_project_status_requires_audit_for_network_exceptions(
         },
     )
     config_dir = workspace_tmp_path / "config"
-    config_dir.mkdir()
+    config_dir.mkdir(exist_ok=True)
     (
         config_dir / "route_variant_decisions.csv"
     ).write_text("decision_id\nVAR-TEST\n", encoding="utf-8")

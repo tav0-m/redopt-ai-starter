@@ -10,6 +10,17 @@ from redopt.cli import (
 runner = CliRunner()
 
 
+def test_gtfs_snapshot_commands_are_registered() -> None:
+    inventory = runner.invoke(app, ["gtfs-snapshots", "--help"])
+    sync = runner.invoke(app, ["sync-gtfs-snapshot", "--help"])
+
+    assert inventory.exit_code == 0
+    assert "--reference-date" in inventory.stdout
+    assert sync.exit_code == 0
+    assert "--snapshot-id" in sync.stdout
+    assert "--force" in sync.stdout
+
+
 def test_route_display_frame_uses_readable_destination_columns() -> None:
     frame = pd.DataFrame(
         [

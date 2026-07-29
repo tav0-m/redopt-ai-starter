@@ -1,0 +1,2 @@
+snapshot_id,source_url,expected_sha256,expected_feed_version,expected_feed_start_date,expected_feed_end_date,purpose
+DTPM-GTFS-20260321,https://www.dtpm.cl/descargas/gtfs/GTFS_20260321.zip,7e83c578a9e2baad9b5583dfd3fc5ca969f1fbae98dfd7fe6a41bba7aa16bbf2,V161.20260314,2026-03-21,2026-12-31,Snapshot oficial que cubre la semana de demanda y oferta de abril de 2026

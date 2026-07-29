@@ -40,6 +40,27 @@
 
 Las horas GTFS pueden superar 23:59:59 para servicios posteriores a medianoche.
 
+## gtfs_snapshot_inventory_AAAA_MM_DD.json
+
+Inventario de feeds disponibles y selección temporal reproducible.
+
+| Campo | Uso |
+|---|---|
+| reference_date | Fecha para la cual se necesita representar la red |
+| snapshot_count | Cantidad de snapshots GTFS válidos encontrados |
+| covering_snapshot_count | Snapshots cuya vigencia interna cubre la fecha |
+| selected_snapshot | Feed con el inicio de vigencia más reciente que todavía cubre la fecha |
+| feed_version | Versión declarada por el editor en `feed_info.txt` |
+| feed_start_date / feed_end_date | Vigencia interna del feed |
+| source_url / sha256 | URL oficial y huella del ZIP cuando están registradas |
+| covers_reference_date | Indica cobertura temporal exacta |
+| temporal_gap_days | Distancia a la vigencia; debe ser cero en el feed seleccionado |
+| directory_date_matches_feed_start | Control de consistencia de la carpeta histórica |
+
+Las tablas derivadas de un snapshot histórico se aíslan en
+`data/processed/gtfs_snapshots/AAAA-MM-DD/`, donde la fecha corresponde a
+`feed_start_date`.
+
 ## route_summary.csv
 
 | Campo | Uso |

@@ -207,6 +207,8 @@ def test_audit_variant_evidence_recommends_more_evidence(
     assert result.needs_evidence_rows == 1
     assert result.ready_for_human_review_rows == 0
     assert result.gtfs_feed_covers_reference_date is False
+    assert result.gtfs_feed_start_date == "2026-07-04"
+    assert result.gtfs_feed_end_date == "2026-12-31"
     assert result.gtfs_temporal_gap_days == 82
     assert result.automatic_decision_allowed is False
     assert inputs["decision_path"].read_bytes() == decision_bytes

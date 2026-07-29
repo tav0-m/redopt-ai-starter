@@ -76,6 +76,37 @@ La demanda, la Tabla de Etapas, la oferta operacional y los KPIs se procesan
 con los comandos especializados descritos más adelante. Usa `project-status`
 para comprobar el estado integral sin reprocesar las fuentes pesadas.
 
+### 3.1. Sincronizar el GTFS histórico de abril de 2026
+
+`run_pipeline.py` conserva el GTFS vigente para mapas y consultas actuales.
+Los análisis históricos no deben reutilizarlo si su fecha está fuera de la
+vigencia declarada en `feed_info.txt`.
+
+El snapshot oficial que cubre el 13 de abril está registrado en
+`config/gtfs_snapshots.csv`. Descárgalo, verifica su SHA-256, valida el GTFS y
+construye sus tablas derivadas aisladas con:
+
+```powershell
+python -m redopt.cli sync-gtfs-snapshot
+```
+
+Luego comprueba qué feed se selecciona para la fecha analítica:
+
+```powershell
+python -m redopt.cli gtfs-snapshots --reference-date 2026-04-13
+```
+
+El resultado esperado es `V161.20260314`, con vigencia desde `2026-03-21` y
+brecha temporal de `0 días`. El GTFS se guarda en
+`data/raw/gtfs_history/2026-03-21/` y sus tablas analíticas en
+`data/processed/gtfs_snapshots/2026-03-21/`; no se sobrescriben las tablas del
+feed vigente.
+
+Los comandos `build-service-crosswalk`, `process-operational-supply`,
+`build-network-kpis`, `route-load-profile`, `audit-route-variants` y
+`audit-variant-evidence` seleccionan automáticamente esas tablas mediante
+`--reference-date`.
+
 ## 4. Ver recorridos disponibles
 
 ```powershell
@@ -596,11 +627,12 @@ El comando contrasta cada decisión con:
 - fuentes oficiales registradas en
   `config/variant_evidence_sources.csv`.
 
-Para abril de 2026 el resultado vigente es conservador:
+Para abril de 2026 el resultado sigue siendo conservador, pero ya no por una
+brecha GTFS:
 
 - el snapshot operacional cubre el 13 de abril;
-- el GTFS disponible es `V166.20260704`, comienza el 4 de julio y tiene una
-  brecha de 82 días respecto de la fecha analizada;
+- el GTFS histórico `V161.20260314` comienza el 21 de marzo, cubre la fecha
+  analizada y elimina la brecha temporal;
 - `210e` y `210v` usan `1910e` y `1910v`, respectivamente;
 - `506e` y `506v` usan `1506e` y `506v`, respectivamente;
 - los códigos de demanda observados respaldan el servicio fuente, no el
@@ -610,7 +642,8 @@ Por lo anterior, las cuatro filas quedan recomendadas como
 `NEEDS_EVIDENCE`. Esto no demuestra que el override sea falso; demuestra que
 los datos actuales no autorizan aplicarlo. Se necesita una regla oficial
 DTPM/AFC que vincule los códigos de Etapas con la variante destino en los
-períodos cuestionados y un GTFS o trazado vigente para la fecha de referencia.
+períodos cuestionados; el requisito de disponer de un GTFS temporalmente
+alineado ya está resuelto.
 
 Los resultados se guardan en:
 

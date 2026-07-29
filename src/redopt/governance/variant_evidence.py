@@ -134,6 +134,8 @@ class VariantEvidenceResult:
     operations_snapshot_covers_reference_date: bool
     gtfs_feed_covers_reference_date: bool
     gtfs_feed_version: str
+    gtfs_feed_start_date: str
+    gtfs_feed_end_date: str
     gtfs_temporal_gap_days: int
     official_source_rows: int
     output_sha256: str
@@ -571,11 +573,39 @@ def audit_variant_evidence(
             if not blockers
             else "NEEDS_EVIDENCE"
         )
+        required_items: list[str] = []
+        if distinct_services or not supports_target:
+            required_items.append(
+                "Confirmación DTPM/AFC que vincule los códigos de "
+                f"Etapas {_joined(demand_ts)} con {target_route} en "
+                f"{'|'.join(periods)}"
+            )
+        if not gtfs_aligned:
+            required_items.append(
+                f"GTFS o trazado vigente al {reference_date}"
+            )
+        if not _bool_value(values["same_business_unit"]):
+            required_items.append(
+                "validación de la relación entre unidades de negocio"
+            )
+        if (
+            _normalise(values["destination_a"]).casefold()
+            != _normalise(values["destination_b"]).casefold()
+        ):
+            required_items.append(
+                "validación operacional de los destinos distintos"
+            )
+        if len(source_ids) < 3:
+            required_items.append(
+                "al menos tres referencias oficiales aplicables"
+            )
         required = (
-            "Confirmación DTPM/AFC que vincule los códigos de Etapas "
-            f"{_joined(demand_ts)} con {target_route} en los períodos "
-            f"{'|'.join(periods)}; GTFS o trazado vigente al "
-            f"{reference_date}."
+            "; ".join(required_items) + "."
+            if required_items
+            else (
+                "Expediente suficiente para revisión humana; "
+                "la aprobación sigue siendo manual."
+            )
         )
         rows.append(
             {
@@ -746,6 +776,8 @@ def audit_variant_evidence(
         operations_snapshot_covers_reference_date=operations_aligned,
         gtfs_feed_covers_reference_date=gtfs_aligned,
         gtfs_feed_version=feed_version,
+        gtfs_feed_start_date=feed_start.isoformat(),
+        gtfs_feed_end_date=feed_end.isoformat(),
         gtfs_temporal_gap_days=gtfs_gap,
         official_source_rows=int(len(sources)),
         output_sha256=_sha256(output_path),

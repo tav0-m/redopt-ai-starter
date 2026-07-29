@@ -6,6 +6,12 @@ from dataclasses import asdict, dataclass
 from datetime import UTC, date, datetime
 from pathlib import Path
 
+from redopt.ingestion.gtfs_snapshots import (
+    GtfsSnapshotError,
+    select_gtfs_snapshot,
+    snapshot_network_dir,
+)
+
 
 MIN_BUS_GTFS_COVERAGE_PCT = 98.0
 MIN_OD_STRICT_COVERAGE_PCT = 90.0
@@ -363,7 +369,7 @@ def build_project_status(
     if not re.fullmatch(r"\d{4}-\d{2}", period.strip()):
         raise ProjectStatusError("period debe usar el formato AAAA-MM.")
     try:
-        date.fromisoformat(reference_date.strip())
+        selected_reference = date.fromisoformat(reference_date.strip())
     except ValueError:
         raise ProjectStatusError(
             "reference_date debe usar el formato AAAA-MM-DD."
@@ -383,7 +389,66 @@ def build_project_status(
     processed_dir = data_dir / "processed"
     checks = _Checks()
 
-    gtfs_dir = raw_dir / "gtfs"
+    checks.file(
+        "governance.gtfs_snapshot_registry",
+        "gobernanza",
+        project_root / "config" / "gtfs_snapshots.csv",
+        "registro de snapshots GTFS",
+    )
+    try:
+        selected_gtfs = select_gtfs_snapshot(
+            raw_dir,
+            selected_reference,
+        )
+        gtfs_dir = Path(selected_gtfs.path)
+        gtfs_network_dir = (
+            processed_dir
+            if selected_gtfs.storage == "CURRENT"
+            else snapshot_network_dir(processed_dir, selected_gtfs)
+        )
+        checks.add(
+            "gtfs.temporal_snapshot",
+            "fuentes",
+            "PASS",
+            (
+                f"{selected_gtfs.feed_version} cubre "
+                f"{selected_reference_date}."
+            ),
+            actual={
+                "path": selected_gtfs.path,
+                "feed_version": selected_gtfs.feed_version,
+                "feed_start_date": selected_gtfs.feed_start_date,
+                "feed_end_date": selected_gtfs.feed_end_date,
+            },
+            expected=f"vigencia que cubra {selected_reference_date}",
+        )
+        if (
+            selected_gtfs.storage == "HISTORICAL"
+            and not selected_gtfs.directory_date_matches_feed_start
+        ):
+            checks.add(
+                "gtfs.historical_directory_name",
+                "fuentes",
+                "WARN",
+                (
+                    "La carpeta histórica no coincide con "
+                    "feed_start_date."
+                ),
+                actual=gtfs_dir.name,
+                expected=selected_gtfs.feed_start_date,
+            )
+    except GtfsSnapshotError as exc:
+        gtfs_dir = raw_dir / "gtfs"
+        gtfs_network_dir = processed_dir
+        checks.add(
+            "gtfs.temporal_snapshot",
+            "fuentes",
+            "FAIL",
+            str(exc),
+            actual=None,
+            expected=f"snapshot GTFS que cubra {selected_reference_date}",
+        )
+
     for filename in (
         "routes.txt",
         "trips.txt",
@@ -397,13 +462,13 @@ def build_project_status(
             f"GTFS {filename}",
         )
 
-    route_catalog_path = processed_dir / "route_catalog.csv"
+    route_catalog_path = gtfs_network_dir / "route_catalog.csv"
     destinations_path = (
-        processed_dir / "route_direction_destinations.csv"
+        gtfs_network_dir / "route_direction_destinations.csv"
     )
-    route_summary_path = processed_dir / "route_summary.csv"
+    route_summary_path = gtfs_network_dir / "route_summary.csv"
     trip_sequence_path = (
-        processed_dir / "trip_stop_sequence.parquet"
+        gtfs_network_dir / "trip_stop_sequence.parquet"
     )
     demand_path = (
         processed_dir / f"demand_boardings_{period_token}.parquet"
@@ -448,7 +513,11 @@ def build_project_status(
     ):
         checks.file(key, "procesados", path, label)
 
-    gtfs_report_path = reports_dir / "data_quality_report.json"
+    gtfs_report_path = (
+        reports_dir / "data_quality_report.json"
+        if gtfs_dir == raw_dir / "gtfs"
+        else gtfs_dir / "_validation" / "data_quality_report.json"
+    )
     demand_report_path = reports_dir / "demand_quality_report.json"
     stage_report_path = (
         reports_dir / f"stage_quality_report_{period_token}.json"

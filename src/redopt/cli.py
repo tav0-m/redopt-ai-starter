@@ -55,6 +55,15 @@ from redopt.ingestion.demand import (
     DemandValidationError,
     ingest_demand_workbook,
 )
+from redopt.ingestion.gtfs_snapshots import (
+    GtfsSnapshot,
+    GtfsSnapshotError,
+    build_gtfs_snapshot_inventory,
+    load_gtfs_snapshot_registry,
+    select_gtfs_snapshot,
+    snapshot_network_dir,
+    sync_registered_gtfs_snapshot,
+)
 from redopt.ingestion.operations import (
     OperationsDownloadError,
     download_operations_workbook,
@@ -76,6 +85,8 @@ from redopt.processing.operations_supply import (
     OperationalSupplyError,
     build_operational_supply,
 )
+from redopt.processing.network import build_network_tables
+from redopt.validation.gtfs import validate_gtfs
 from redopt.validation.project_status import (
     ProjectStatusError,
     build_project_status,
@@ -109,6 +120,49 @@ def _settings() -> Settings:
     settings = Settings.load(root)
     settings.ensure_directories()
     return settings
+
+
+def _reference_gtfs(
+    settings: Settings,
+    reference_date: date,
+    *,
+    require_network_tables: bool = False,
+) -> tuple[GtfsSnapshot, Path, Path]:
+    try:
+        snapshot = select_gtfs_snapshot(
+            settings.raw_dir,
+            reference_date,
+        )
+    except GtfsSnapshotError as exc:
+        raise typer.BadParameter(
+            f"{exc} Ejecuta primero: python -m redopt.cli "
+            "sync-gtfs-snapshot"
+        ) from None
+    gtfs_dir = Path(snapshot.path)
+    network_dir = (
+        settings.processed_dir
+        if snapshot.storage == "CURRENT"
+        else snapshot_network_dir(settings.processed_dir, snapshot)
+    )
+    if require_network_tables:
+        required = {
+            "route_catalog.csv",
+            "route_direction_destinations.csv",
+            "route_summary.csv",
+            "trip_stop_sequence.parquet",
+        }
+        missing = sorted(
+            filename
+            for filename in required
+            if not (network_dir / filename).is_file()
+        )
+        if missing:
+            raise typer.BadParameter(
+                f"Faltan tablas derivadas de {snapshot.feed_version}: "
+                f"{', '.join(missing)}. Ejecuta: python -m redopt.cli "
+                "sync-gtfs-snapshot"
+            )
+    return snapshot, gtfs_dir, network_dir
 
 
 def _route_display_frame(frame: pd.DataFrame) -> pd.DataFrame:
@@ -268,6 +322,156 @@ def project_status(
         )
     else:
         console.print("[green]Estado general: PASS.[/green]")
+
+
+@app.command("gtfs-snapshots")
+def gtfs_snapshots(
+    reference_date: str = typer.Option(
+        "2026-04-13",
+        "--reference-date",
+        help="Fecha analítica en formato AAAA-MM-DD.",
+    ),
+) -> None:
+    settings = _settings()
+    try:
+        selected_date = date.fromisoformat(reference_date.strip())
+        result = build_gtfs_snapshot_inventory(
+            raw_dir=settings.raw_dir,
+            reports_dir=settings.reports_dir,
+            reference_date=selected_date,
+        )
+    except (GtfsSnapshotError, OSError, ValueError) as exc:
+        console.print(
+            f"[red]No se pudo inventariar los snapshots GTFS:[/red] {exc}"
+        )
+        raise typer.Exit(code=2) from None
+
+    table = Table(title=f"Snapshots GTFS — {result.reference_date}")
+    table.add_column("Seleccionado")
+    table.add_column("Almacenamiento")
+    table.add_column("Versión")
+    table.add_column("Vigencia")
+    table.add_column("Cubre fecha")
+    table.add_column("Brecha", justify="right")
+    for row in result.snapshots:
+        table.add_row(
+            "Sí" if row["selected"] else "No",
+            str(row["storage"]),
+            str(row["feed_version"]),
+            (
+                f"{row['feed_start_date']} a "
+                f"{row['feed_end_date']}"
+            ),
+            "Sí" if row["covers_reference_date"] else "No",
+            f"{row['temporal_gap_days']} días",
+        )
+    console.print(table)
+    if result.selected_snapshot:
+        console.print(
+            "[green]Snapshot seleccionado:[/green] "
+            f"{result.selected_snapshot['feed_version']} — "
+            f"{result.selected_snapshot['path']}"
+        )
+    else:
+        console.print(
+            "[red]Ningún snapshot cubre la fecha de referencia.[/red]"
+        )
+        console.print(
+            "Ejecuta: python -m redopt.cli sync-gtfs-snapshot"
+        )
+        raise typer.Exit(code=2)
+    console.print(f"Reporte: {result.report_path}")
+
+
+@app.command("sync-gtfs-snapshot")
+def sync_gtfs_snapshot(
+    snapshot_id: str | None = typer.Option(
+        None,
+        "--snapshot-id",
+        help=(
+            "ID de config/gtfs_snapshots.csv. Se infiere si existe "
+            "una sola fila."
+        ),
+    ),
+    force: bool = typer.Option(
+        False,
+        "--force",
+        help="Vuelve a descargar y reemplaza el snapshot registrado.",
+    ),
+) -> None:
+    settings = _settings()
+    registry_path = (
+        settings.project_root / "config" / "gtfs_snapshots.csv"
+    )
+    try:
+        registry = load_gtfs_snapshot_registry(registry_path)
+        if snapshot_id is None:
+            if len(registry) != 1:
+                available = ", ".join(sorted(registry))
+                raise GtfsSnapshotError(
+                    "Indica --snapshot-id. Disponibles: " + available
+                )
+            selected_id = next(iter(registry))
+        else:
+            selected_id = snapshot_id.strip()
+        if selected_id not in registry:
+            raise GtfsSnapshotError(
+                f"snapshot_id desconocido: {selected_id}."
+            )
+        result = sync_registered_gtfs_snapshot(
+            spec=registry[selected_id],
+            history_dir=settings.raw_dir / "gtfs_history",
+            force=force,
+        )
+        gtfs_dir = Path(result.snapshot_path)
+        validation = validate_gtfs(
+            gtfs_dir,
+            gtfs_dir / "_validation",
+        )
+        if validation["critical_errors"]:
+            details = "; ".join(validation["critical_errors"][:5])
+            raise GtfsSnapshotError(
+                "El snapshot no superó la validación GTFS: " + details
+            )
+        snapshot = select_gtfs_snapshot(
+            settings.raw_dir,
+            date.fromisoformat(result.feed_start_date),
+        )
+        output_dir = snapshot_network_dir(
+            settings.processed_dir,
+            snapshot,
+        )
+        outputs = build_network_tables(gtfs_dir, output_dir)
+        inventory = build_gtfs_snapshot_inventory(
+            raw_dir=settings.raw_dir,
+            reports_dir=settings.reports_dir,
+            reference_date=registry[
+                selected_id
+            ].expected_feed_start_date,
+        )
+    except (GtfsSnapshotError, OSError, ValueError) as exc:
+        console.print(
+            f"[red]No se pudo sincronizar el snapshot GTFS:[/red] {exc}"
+        )
+        raise typer.Exit(code=2) from None
+
+    action = (
+        "reutilizado"
+        if result.reused_existing_snapshot
+        else "descargado y verificado"
+    )
+    console.print(
+        f"[green]Snapshot {action}:[/green] {result.snapshot_id}"
+    )
+    console.print(
+        f"Versión: {result.feed_version} | "
+        f"Vigencia: {result.feed_start_date} a {result.feed_end_date}"
+    )
+    console.print(f"SHA-256: {result.sha256}")
+    console.print(f"GTFS: {result.snapshot_path}")
+    for label, path in outputs.items():
+        console.print(f"{label}: {path}")
+    console.print(f"Inventario: {inventory.report_path}")
 
 
 @app.command("list-routes")
@@ -998,7 +1202,12 @@ def build_service_crosswalk(
         settings.processed_dir
         / f"stage_boardings_{period_token}.parquet"
     )
-    route_catalog_path = settings.processed_dir / "route_catalog.csv"
+    snapshot, _, network_dir = _reference_gtfs(
+        settings,
+        selected_date,
+        require_network_tables=True,
+    )
+    route_catalog_path = network_dir / "route_catalog.csv"
     try:
         result = build_stage_service_crosswalk(
             stage_path=stage_path,
@@ -1047,6 +1256,10 @@ def build_service_crosswalk(
         f"{_format_number_es(result.gtfs_demand_coverage_pct, 2)}%",
     )
     console.print(summary)
+    console.print(
+        f"GTFS temporal: {snapshot.feed_version} "
+        f"({snapshot.feed_start_date} a {snapshot.feed_end_date})"
+    )
 
     if result.unmatched_services:
         exceptions = Table(title="Principales códigos no homologados")
@@ -1144,12 +1357,15 @@ def process_operational_supply(
             )
         input_path = candidates[0]
 
+    snapshot, _, network_dir = _reference_gtfs(
+        settings,
+        selected_date,
+        require_network_tables=True,
+    )
     try:
         result = build_operational_supply(
             operations_path=input_path,
-            route_catalog_path=(
-                settings.processed_dir / "route_catalog.csv"
-            ),
+            route_catalog_path=network_dir / "route_catalog.csv",
             processed_dir=settings.processed_dir,
             reports_dir=settings.reports_dir,
             reference_date=selected_date,
@@ -1210,6 +1426,10 @@ def process_operational_supply(
             _format_number_es(row["scheduled_vehicle_km"], 1),
         )
     console.print(day_types)
+    console.print(
+        f"GTFS temporal: {snapshot.feed_version} "
+        f"({snapshot.feed_start_date} a {snapshot.feed_end_date})"
+    )
     console.print(f"Parquet: {result.output_path}")
     console.print(f"Reporte: {result.report_path}")
 
@@ -1531,6 +1751,11 @@ def route_load_profile(
         ) from None
     period_token = period.strip().replace("-", "_")
     date_token = selected_reference_date.isoformat().replace("-", "_")
+    snapshot, _, network_dir = _reference_gtfs(
+        settings,
+        selected_reference_date,
+        require_network_tables=True,
+    )
     try:
         result = build_route_load_profile(
             od_path=(
@@ -1549,12 +1774,9 @@ def route_load_profile(
                 settings.processed_dir
                 / f"operational_supply_{date_token}.parquet"
             ),
-            trip_sequence_path=(
-                settings.processed_dir / "trip_stop_sequence.parquet"
-            ),
-            route_catalog_path=(
-                settings.processed_dir / "route_catalog.csv"
-            ),
+            trip_sequence_path=network_dir
+            / "trip_stop_sequence.parquet",
+            route_catalog_path=network_dir / "route_catalog.csv",
             processed_dir=settings.processed_dir,
             reports_dir=settings.reports_dir,
             route_query=route,
@@ -1602,6 +1824,10 @@ def route_load_profile(
             ),
         )
     console.print(summary)
+    console.print(
+        f"GTFS temporal: {snapshot.feed_version} "
+        f"({snapshot.feed_start_date} a {snapshot.feed_end_date})"
+    )
     console.print(
         "Cobertura de homologación de paradas: "
         f"{_format_number_es(result.stop_homology_coverage_pct, 2)}%"
@@ -1689,6 +1915,11 @@ def build_network_kpis_command(
         ) from None
     period_token = period.strip().replace("-", "_")
     date_token = selected_reference_date.isoformat().replace("-", "_")
+    snapshot, _, network_dir = _reference_gtfs(
+        settings,
+        selected_reference_date,
+        require_network_tables=True,
+    )
     try:
         result = build_network_kpis(
             stage_path=(
@@ -1703,9 +1934,7 @@ def build_network_kpis_command(
                 settings.processed_dir
                 / f"operational_supply_{date_token}.parquet"
             ),
-            route_catalog_path=(
-                settings.processed_dir / "route_catalog.csv"
-            ),
+            route_catalog_path=network_dir / "route_catalog.csv",
             processed_dir=settings.processed_dir,
             reports_dir=settings.reports_dir,
             day_type=day_type,
@@ -1787,6 +2016,10 @@ def build_network_kpis_command(
         ),
     )
     console.print(summary)
+    console.print(
+        f"GTFS temporal: {snapshot.feed_version} "
+        f"({snapshot.feed_start_date} a {snapshot.feed_end_date})"
+    )
     console.print(
         "Fechas de demanda: " + ", ".join(result.service_dates)
     )
@@ -2059,14 +2292,16 @@ def audit_route_variants_command(
     period_token = selected_period.replace("-", "_")
     date_token = selected_reference_date.isoformat().replace("-", "_")
     day_token = selected_day_type.lower()
+    snapshot, _, network_dir = _reference_gtfs(
+        settings,
+        selected_reference_date,
+        require_network_tables=True,
+    )
     try:
         result = audit_route_variants(
-            trip_sequence_path=(
-                settings.processed_dir / "trip_stop_sequence.parquet"
-            ),
-            route_catalog_path=(
-                settings.processed_dir / "route_catalog.csv"
-            ),
+            trip_sequence_path=network_dir
+            / "trip_stop_sequence.parquet",
+            route_catalog_path=network_dir / "route_catalog.csv",
             supply_path=(
                 settings.processed_dir
                 / f"operational_supply_{date_token}.parquet"
@@ -2141,6 +2376,10 @@ def audit_route_variants_command(
         ),
     )
     console.print(summary)
+    console.print(
+        f"GTFS temporal: {snapshot.feed_version} "
+        f"({snapshot.feed_start_date} a {snapshot.feed_end_date})"
+    )
 
     candidates = Table(title="Principales relaciones candidatas")
     candidates.add_column("Nivel")
@@ -2371,6 +2610,10 @@ def audit_variant_evidence_command(
     period_token = selected_period.replace("-", "_")
     date_token = selected_reference_date.isoformat().replace("-", "_")
     day_token = selected_day_type.lower()
+    snapshot, gtfs_dir, _ = _reference_gtfs(
+        settings,
+        selected_reference_date,
+    )
     try:
         result = audit_variant_evidence(
             decision_path=(
@@ -2393,9 +2636,7 @@ def audit_variant_evidence_command(
                     f"{day_token}.parquet"
                 )
             ),
-            gtfs_feed_info_path=(
-                settings.raw_dir / "gtfs" / "feed_info.txt"
-            ),
+            gtfs_feed_info_path=gtfs_dir / "feed_info.txt",
             source_registry_path=(
                 settings.project_root
                 / "config"
@@ -2450,6 +2691,10 @@ def audit_variant_evidence_command(
     )
     summary.add_row("Estado", result.overall_status)
     console.print(summary)
+    console.print(
+        f"GTFS temporal: {snapshot.feed_version} "
+        f"({snapshot.feed_start_date} a {snapshot.feed_end_date})"
+    )
     console.print(f"Parquet: {result.output_path}")
     console.print(f"CSV: {result.csv_path}")
     console.print(f"Reporte: {result.report_path}")
