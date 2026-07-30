@@ -804,6 +804,12 @@ def build_project_status(
         )
         exception_path = processed_dir / f"{exception_stem}.parquet"
         exception_csv_path = processed_dir / f"{exception_stem}.csv"
+        case_stem = (
+            f"network_exception_cases_{period_token}_{date_token}_"
+            f"{day_token}"
+        )
+        case_path = processed_dir / f"{case_stem}.parquet"
+        case_csv_path = processed_dir / f"{case_stem}.csv"
         exception_report_path = (
             reports_dir / f"{exception_stem}.json"
         )
@@ -818,6 +824,18 @@ def build_project_status(
             "procesados",
             exception_csv_path,
             "CSV de excepciones",
+        )
+        checks.file(
+            "processed.network_exception_cases",
+            "procesados",
+            case_path,
+            "casos consolidados de excepciones",
+        )
+        checks.file(
+            "processed.network_exception_cases_csv",
+            "procesados",
+            case_csv_path,
+            "CSV de casos de excepciones",
         )
         exception_report = _load_json(
             exception_report_path,
@@ -898,6 +916,67 @@ def build_project_status(
                 ),
                 expected="al menos una causa",
             )
+            try:
+                case_rows = int(
+                    exception_report.get("exception_case_rows")
+                )
+                case_priority_counts = exception_report.get(
+                    "case_priority_counts"
+                )
+                case_priority_total = sum(
+                    int(case_priority_counts[priority])
+                    for priority in ("HIGH", "MEDIUM", "LOW")
+                )
+                decision_ready = int(
+                    exception_report.get(
+                        "operational_decision_ready_rows"
+                    )
+                )
+                automatic_action = str(
+                    exception_report.get(
+                        "automatic_action_allowed"
+                    )
+                ).casefold() == "true"
+                valid_cases = (
+                    0 < case_rows <= sum(network_exception_counts)
+                    and case_priority_total == case_rows
+                    and decision_ready == 0
+                    and not automatic_action
+                )
+            except (KeyError, TypeError, ValueError):
+                case_rows = -1
+                case_priority_total = -1
+                decision_ready = -1
+                automatic_action = True
+                valid_cases = False
+            checks.add(
+                "quality.network_exception_cases",
+                "calidad",
+                "PASS" if valid_cases else "FAIL",
+                (
+                    f"Las excepciones se consolidaron en {case_rows} "
+                    "casos sin habilitar decisiones automáticas."
+                    if valid_cases
+                    else (
+                        "Los casos consolidados no concilian con las "
+                        "excepciones o incumplen el bloqueo automático."
+                    )
+                ),
+                actual={
+                    "case_rows": case_rows,
+                    "case_priority_total": case_priority_total,
+                    "operational_decision_ready_rows": decision_ready,
+                    "automatic_action_allowed": automatic_action,
+                },
+                expected={
+                    "case_rows": (
+                        f"1 a {sum(network_exception_counts)}"
+                    ),
+                    "priorities_sum": "case_rows",
+                    "operational_decision_ready_rows": 0,
+                    "automatic_action_allowed": False,
+                },
+            )
         _check_freshness(
             checks,
             key="freshness.network_exceptions_data",
@@ -911,6 +990,13 @@ def build_project_status(
             output_path=exception_report_path,
             dependencies=[network_path],
             label="Reporte de excepciones",
+        )
+        _check_freshness(
+            checks,
+            key="freshness.network_exception_cases",
+            output_path=case_path,
+            dependencies=[exception_path],
+            label="Casos consolidados de excepciones",
         )
         variant_stem = (
             f"route_variant_candidates_{period_token}_{date_token}_"

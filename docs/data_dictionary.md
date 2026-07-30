@@ -184,8 +184,8 @@ persiste identificadores de tarjeta, viaje o etapa.
 | business_unit | Unidad de negocio o servicio |
 | mapping_method | Regla oficial exacta o fallback controlado utilizado |
 | matched_to_operations | Coincidencia con Parámetros o diccionario operacional |
-| matched_to_current_gtfs | Recorrido presente en el GTFS vigente |
-| direction_in_current_gtfs | Recorrido-sentido presente en el GTFS vigente |
+| matched_to_current_gtfs | Recorrido presente en el catálogo GTFS usado para procesar la fecha |
+| direction_in_current_gtfs | Recorrido-sentido presente en ese catálogo GTFS |
 | observed_stage_records | Etapas observadas asociadas al código |
 | expanded_boardings | Subidas expandidas asociadas al código |
 
@@ -219,8 +219,8 @@ Nunca se unen servicios por distancia textual.
 | scheduled_vehicle_km | Salidas multiplicadas por distancia promedio |
 | departure_balance_error | Diferencia entre salidas y frecuencia × duración |
 | active_service | Indica oferta positiva en el período |
-| matched_to_current_gtfs | Recorrido presente en el GTFS vigente |
-| direction_in_current_gtfs | Recorrido-sentido presente en el GTFS vigente |
+| matched_to_current_gtfs | Recorrido presente en el catálogo GTFS usado para procesar la fecha |
+| direction_in_current_gtfs | Recorrido-sentido presente en ese catálogo GTFS |
 
 La granularidad es fecha de referencia–servicio técnico–sentido–tipo de
 día–período operacional. Los campos derivados preservan las variables fuente,
@@ -317,6 +317,30 @@ Contiene únicamente filas `DEMAND_WITHOUT_SCHEDULED_DEPARTURES` y
 `SUPPLY_WITHOUT_OBSERVED_BOARDINGS`, enriquecidas con causa probable,
 evidencia, prioridad y acción sugerida. Las causas son señales diagnósticas;
 no prueban déficit ni exceso de oferta.
+
+Los campos `matched_to_reference_gtfs` y `direction_in_reference_gtfs`
+describen el catálogo temporal seleccionado mediante `reference_date`.
+
+## network_exception_cases_AAAA_MM_AAAA_MM_DD_tipo_dia.parquet
+
+Consolida las excepciones por recorrido, sentido, tipo y causa para crear una
+unidad de auditoría estable.
+
+| Campo | Uso |
+|---|---|
+| case_id | Identificador determinístico del caso |
+| review_workstream | `DATA_INTEGRATION_REVIEW`, `TEMPORAL_ALIGNMENT_REVIEW` o `DEMAND_COVERAGE_REVIEW` |
+| exception_period_count / exception_periods | Cantidad y lista ordenada de períodos afectados |
+| average_boardings | Suma de abordajes promedio de los períodos del caso |
+| scheduled_departures | Suma de salidas programadas de los períodos del caso |
+| audit_priority | Prioridad calculada sobre el impacto acumulado del caso |
+| priority_threshold_multiple | Impacto dividido por el umbral `HIGH` de su unidad; permite ordenar subidas y salidas sin mezclarlas directamente |
+| impact_share_of_route_direction_pct | Participación del impacto dentro del recorrido-sentido |
+| operational_decision_ready | Siempre `False` hasta completar revisión humana |
+| automatic_action_allowed | Contrato de seguridad; siempre `False` |
+
+El archivo sirve como cola de trabajo y no como recomendación automática de
+modificar frecuencias.
 
 ## route_variant_candidates_AAAA_MM_AAAA_MM_DD_tipo_dia.parquet
 

@@ -262,6 +262,8 @@ def test_project_status_requires_audit_for_network_exceptions(
     assert {
         "processed.network_exceptions",
         "processed.network_exceptions_csv",
+        "processed.network_exception_cases",
+        "processed.network_exception_cases_csv",
         "report.network_exceptions",
     }.issubset(failed_keys)
 
@@ -270,6 +272,14 @@ def test_project_status_requires_audit_for_network_exceptions(
     )
     (processed / f"{exception_stem}.parquet").write_bytes(b"test")
     (processed / f"{exception_stem}.csv").write_text(
+        "test",
+        encoding="utf-8",
+    )
+    case_stem = (
+        "network_exception_cases_2026_04_2026_04_13_laboral"
+    )
+    (processed / f"{case_stem}.parquet").write_bytes(b"test")
+    (processed / f"{case_stem}.csv").write_text(
         "test",
         encoding="utf-8",
     )
@@ -283,6 +293,14 @@ def test_project_status_requires_audit_for_network_exceptions(
             "supply_without_demand_rows": 1,
             "exception_rows": 3,
             "cause_summary": [{"probable_cause_code": "TEST"}],
+            "exception_case_rows": 2,
+            "case_priority_counts": {
+                "HIGH": 1,
+                "MEDIUM": 1,
+                "LOW": 0,
+            },
+            "operational_decision_ready_rows": 0,
+            "automatic_action_allowed": False,
         },
     )
     variant_stem = (

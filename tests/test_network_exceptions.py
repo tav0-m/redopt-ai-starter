@@ -153,6 +153,7 @@ def test_audit_network_exceptions_classifies_and_prioritises(
 
     assert result.source_rows == 9
     assert result.exception_rows == 7
+    assert result.exception_case_rows == 7
     assert result.demand_without_supply_rows == 4
     assert result.demand_without_supply_average_boardings == 190.0
     assert result.demand_without_supply_share_of_network_pct == 76.0
@@ -164,17 +165,22 @@ def test_audit_network_exceptions_classifies_and_prioritises(
         "MEDIUM": 2,
         "LOW": 3,
     }
+    assert result.case_priority_counts == result.priority_counts
+    assert result.operational_decision_ready_rows == 0
+    assert result.automatic_action_allowed is False
 
     audited = pd.read_parquet(result.output_path)
     assert set(audited["probable_cause_code"]) == {
-        "DIRECTION_NOT_IN_CURRENT_GTFS",
+        "DIRECTION_NOT_IN_REFERENCE_GTFS",
         "SERVICE_MAPPING_REVIEW_REQUIRED",
         "NO_ACTIVE_SCHEDULE_FOR_DIRECTION",
         "PERIOD_SCHEDULE_MISMATCH",
-        "SUPPLY_NOT_IN_CURRENT_GTFS",
+        "SUPPLY_NOT_IN_REFERENCE_GTFS",
         "NO_OBSERVED_DEMAND_FOR_DIRECTION",
         "PERIOD_WITHOUT_OBSERVED_DEMAND",
     }
+    assert "matched_to_reference_gtfs" in audited.columns
+    assert "direction_in_reference_gtfs" in audited.columns
     assert audited.iloc[0]["audit_priority"] == "HIGH"
     assert Path(result.csv_path).read_bytes().startswith(
         b"\xef\xbb\xbf"
@@ -185,6 +191,15 @@ def test_audit_network_exceptions_classifies_and_prioritises(
     assert report["priority_thresholds"][
         "high_average_boardings"
     ] == 100.0
+    cases = pd.read_parquet(result.case_output_path)
+    assert len(cases) == 7
+    assert cases["case_id"].is_unique
+    assert not cases["operational_decision_ready"].any()
+    assert not cases["automatic_action_allowed"].any()
+    assert cases.iloc[0]["priority_threshold_multiple"] == 1.5
+    assert Path(result.case_csv_path).read_bytes().startswith(
+        b"\xef\xbb\xbf"
+    )
 
 
 def test_audit_network_exceptions_handles_a_clean_network(
@@ -213,6 +228,8 @@ def test_audit_network_exceptions_handles_a_clean_network(
     assert result.demand_without_supply_share_of_network_pct == 0.0
     assert result.supply_without_demand_share_of_network_pct == 0.0
     assert result.cause_summary == []
+    assert result.exception_case_rows == 0
+    assert pd.read_parquet(result.case_output_path).empty
     assert pd.read_parquet(result.output_path).empty
 
 

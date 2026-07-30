@@ -2119,6 +2119,10 @@ def audit_network_exceptions_command(
         f"{result.exception_rows:,}",
     )
     summary.add_row(
+        "Casos recorrido-sentido",
+        f"{result.exception_case_rows:,}",
+    )
+    summary.add_row(
         "Demanda sin salidas",
         (
             f"{result.demand_without_supply_rows:,} filas / "
@@ -2155,11 +2159,19 @@ def audit_network_exceptions_command(
         ),
     )
     summary.add_row(
-        "Prioridad de auditoría",
+        "Prioridad por fila",
         (
             f"alta {result.priority_counts['HIGH']:,} / "
             f"media {result.priority_counts['MEDIUM']:,} / "
             f"baja {result.priority_counts['LOW']:,}"
+        ),
+    )
+    summary.add_row(
+        "Prioridad por caso",
+        (
+            f"alta {result.case_priority_counts['HIGH']:,} / "
+            f"media {result.case_priority_counts['MEDIUM']:,} / "
+            f"baja {result.case_priority_counts['LOW']:,}"
         ),
     )
     console.print(summary)
@@ -2188,42 +2200,56 @@ def audit_network_exceptions_command(
         )
     console.print(causes)
 
-    for title, rows, impact_column in (
-        (
-            "Mayor demanda sin salidas",
-            result.top_demand_without_supply,
-            "Subidas",
-        ),
-        (
-            "Mayor oferta sin demanda observada",
-            result.top_supply_without_demand,
-            "Salidas",
-        ),
-    ):
-        ranking = Table(title=title)
-        ranking.add_column("Prioridad")
-        ranking.add_column("Recorrido")
-        ranking.add_column("Sentido", justify="right")
-        ranking.add_column("Destino")
-        ranking.add_column("Período")
-        ranking.add_column("Causa probable")
-        ranking.add_column(impact_column, justify="right")
-        for row in rows:
-            impact = (
-                row["average_boardings"]
-                if impact_column == "Subidas"
-                else row["scheduled_departures"]
-            )
-            ranking.add_row(
-                str(row["audit_priority"]),
-                str(row["route_id"]),
-                str(row["direction_id"]),
-                str(row["destination"]),
-                str(row["period_code"]),
-                str(row["probable_cause_code"]),
-                _format_number_es(impact),
-            )
-        console.print(ranking)
+    workstreams = Table(title="Colas de trabajo")
+    workstreams.add_column("Frente")
+    workstreams.add_column("Casos", justify="right")
+    workstreams.add_column("Alta", justify="right")
+    workstreams.add_column("Subidas", justify="right")
+    workstreams.add_column("Salidas", justify="right")
+    for row in result.workstream_summary:
+        workstreams.add_row(
+            str(row["review_workstream"]),
+            f"{int(row['cases']):,}",
+            f"{int(row['high_priority_cases']):,}",
+            _format_number_es(row["average_boardings"]),
+            _format_number_es(row["scheduled_departures"]),
+        )
+    console.print(workstreams)
+
+    cases = Table(title="Casos prioritarios")
+    cases.add_column("Prioridad")
+    cases.add_column("Frente")
+    cases.add_column("Recorrido")
+    cases.add_column("Sentido", justify="right")
+    cases.add_column("Períodos", justify="right")
+    cases.add_column("Causa")
+    cases.add_column("Impacto", justify="right")
+    cases.add_column("x umbral HIGH", justify="right")
+    for row in result.top_cases:
+        demand_case = (
+            row["exception_type"]
+            == "DEMAND_WITHOUT_SCHEDULED_DEPARTURES"
+        )
+        impact = (
+            row["average_boardings"]
+            if demand_case
+            else row["scheduled_departures"]
+        )
+        unit = "sub." if demand_case else "sal."
+        cases.add_row(
+            str(row["audit_priority"]),
+            str(row["review_workstream"]),
+            str(row["route_id"]),
+            str(row["direction_id"]),
+            str(row["exception_period_count"]),
+            str(row["probable_cause_code"]),
+            f"{_format_number_es(impact)} {unit}",
+            _format_number_es(
+                row["priority_threshold_multiple"],
+                2,
+            ),
+        )
+    console.print(cases)
 
     console.print(
         "[yellow]Las causas son señales diagnósticas, no demuestran por sí "
@@ -2232,6 +2258,8 @@ def audit_network_exceptions_command(
     )
     console.print(f"Parquet: {result.output_path}")
     console.print(f"CSV para revisión: {result.csv_path}")
+    console.print(f"Casos Parquet: {result.case_output_path}")
+    console.print(f"Casos CSV: {result.case_csv_path}")
     console.print(f"Reporte: {result.report_path}")
 
 

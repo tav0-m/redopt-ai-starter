@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 import json
 from dataclasses import asdict, dataclass
 from pathlib import Path
@@ -61,8 +62,8 @@ NETWORK_EXCEPTION_SCHEMA = pa.schema(
         ("high_confidence_demand_share_pct", pa.float64()),
         ("scheduled_departures", pa.float64()),
         ("mapping_confidence", pa.string()),
-        ("matched_to_current_gtfs", pa.bool_()),
-        ("direction_in_current_gtfs", pa.bool_()),
+        ("matched_to_reference_gtfs", pa.bool_()),
+        ("direction_in_reference_gtfs", pa.bool_()),
         ("route_direction_average_boardings", pa.float64()),
         ("route_direction_scheduled_departures", pa.float64()),
         ("route_direction_observed_periods", pa.int8()),
@@ -74,11 +75,74 @@ NETWORK_EXCEPTION_SCHEMA = pa.schema(
     ]
 )
 
+NETWORK_EXCEPTION_CASE_SCHEMA = pa.schema(
+    [
+        ("case_id", pa.string()),
+        ("period", pa.string()),
+        ("reference_date", pa.string()),
+        ("day_type", pa.string()),
+        ("review_workstream", pa.string()),
+        ("workstream_description", pa.string()),
+        ("exception_type", pa.string()),
+        ("probable_cause_code", pa.string()),
+        ("probable_cause", pa.string()),
+        ("evidence_level", pa.string()),
+        ("audit_priority", pa.string()),
+        ("route_id", pa.string()),
+        ("direction_id", pa.int8()),
+        ("destination", pa.string()),
+        ("exception_period_count", pa.int8()),
+        ("exception_periods", pa.string()),
+        ("exception_time_ranges", pa.string()),
+        ("average_boardings", pa.float64()),
+        ("high_confidence_average_boardings", pa.float64()),
+        ("high_confidence_demand_share_pct", pa.float64()),
+        ("scheduled_departures", pa.float64()),
+        ("mapping_confidence", pa.string()),
+        ("matched_to_reference_gtfs", pa.bool_()),
+        ("direction_in_reference_gtfs", pa.bool_()),
+        ("route_direction_average_boardings", pa.float64()),
+        ("route_direction_scheduled_departures", pa.float64()),
+        ("route_direction_observed_periods", pa.int8()),
+        ("route_direction_scheduled_periods", pa.int8()),
+        ("impact_value", pa.float64()),
+        ("impact_unit", pa.string()),
+        ("priority_threshold_multiple", pa.float64()),
+        ("impact_share_of_route_direction_pct", pa.float64()),
+        ("recommended_action", pa.string()),
+        ("operational_decision_ready", pa.bool_()),
+        ("automatic_action_allowed", pa.bool_()),
+    ]
+)
+
+WORKSTREAM_DETAILS = {
+    "DATA_INTEGRATION_REVIEW": (
+        "Resolver primero homologación, sentido o presencia en el GTFS "
+        "de referencia."
+    ),
+    "TEMPORAL_ALIGNMENT_REVIEW": (
+        "Contrastar períodos, horarios y vigencias antes de evaluar oferta."
+    ),
+    "DEMAND_COVERAGE_REVIEW": (
+        "Comprobar cobertura y códigos de demanda antes de interpretar cero."
+    ),
+}
+
+CAUSE_WORKSTREAM = {
+    "DIRECTION_NOT_IN_REFERENCE_GTFS": "DATA_INTEGRATION_REVIEW",
+    "SERVICE_MAPPING_REVIEW_REQUIRED": "DATA_INTEGRATION_REVIEW",
+    "SUPPLY_NOT_IN_REFERENCE_GTFS": "DATA_INTEGRATION_REVIEW",
+    "NO_ACTIVE_SCHEDULE_FOR_DIRECTION": "TEMPORAL_ALIGNMENT_REVIEW",
+    "PERIOD_SCHEDULE_MISMATCH": "TEMPORAL_ALIGNMENT_REVIEW",
+    "PERIOD_WITHOUT_OBSERVED_DEMAND": "TEMPORAL_ALIGNMENT_REVIEW",
+    "NO_OBSERVED_DEMAND_FOR_DIRECTION": "DEMAND_COVERAGE_REVIEW",
+}
+
 CAUSE_DETAILS = {
-    "DIRECTION_NOT_IN_CURRENT_GTFS": {
+    "DIRECTION_NOT_IN_REFERENCE_GTFS": {
         "description": (
             "La demanda fue homologada a un sentido que no aparece en el "
-            "GTFS vigente."
+            "GTFS de referencia."
         ),
         "evidence_level": "DIRECT_SIGNAL",
         "action": (
@@ -119,10 +183,10 @@ CAUSE_DETAILS = {
             "parámetros vigentes; no inferir déficit de buses todavía."
         ),
     },
-    "SUPPLY_NOT_IN_CURRENT_GTFS": {
+    "SUPPLY_NOT_IN_REFERENCE_GTFS": {
         "description": (
             "La oferta sin demanda corresponde a un servicio o sentido que "
-            "no está respaldado por el GTFS vigente."
+            "no está respaldado por el GTFS de referencia."
         ),
         "evidence_level": "DIRECT_SIGNAL",
         "action": (
@@ -164,12 +228,15 @@ class NetworkExceptionAuditResult:
     source_path: str
     output_path: str
     csv_path: str
+    case_output_path: str
+    case_csv_path: str
     report_path: str
     period: str
     reference_date: str
     day_type: str
     source_rows: int
     exception_rows: int
+    exception_case_rows: int
     demand_without_supply_rows: int
     demand_without_supply_average_boardings: float
     demand_without_supply_share_of_network_pct: float
@@ -180,9 +247,15 @@ class NetworkExceptionAuditResult:
     supply_without_demand_share_of_network_pct: float
     priority_thresholds: dict[str, float]
     priority_counts: dict[str, int]
+    case_priority_counts: dict[str, int]
+    high_priority_case_rows: int
+    operational_decision_ready_rows: int
     cause_summary: list[dict[str, object]]
+    workstream_summary: list[dict[str, object]]
+    top_cases: list[dict[str, object]]
     top_demand_without_supply: list[dict[str, object]]
     top_supply_without_demand: list[dict[str, object]]
+    automatic_action_allowed: bool
 
 
 def _unique_value(frame: pd.DataFrame, column: str) -> str:
@@ -219,7 +292,7 @@ def _priority(
 def _probable_cause(row: object) -> str:
     if row.exception_type == DEMAND_WITHOUT_SUPPLY:
         if not bool(row.direction_in_current_gtfs):
-            return "DIRECTION_NOT_IN_CURRENT_GTFS"
+            return "DIRECTION_NOT_IN_REFERENCE_GTFS"
         if str(row.mapping_confidence) != "HIGH":
             return "SERVICE_MAPPING_REVIEW_REQUIRED"
         if int(row.route_direction_scheduled_periods) == 0:
@@ -230,7 +303,7 @@ def _probable_cause(row: object) -> str:
         not bool(row.matched_to_current_gtfs)
         or not bool(row.direction_in_current_gtfs)
     ):
-        return "SUPPLY_NOT_IN_CURRENT_GTFS"
+        return "SUPPLY_NOT_IN_REFERENCE_GTFS"
     if int(row.route_direction_observed_periods) == 0:
         return "NO_OBSERVED_DEMAND_FOR_DIRECTION"
     return "PERIOD_WITHOUT_OBSERVED_DEMAND"
@@ -245,9 +318,304 @@ def _evidence(row: object) -> str:
         f"periodos_con_oferta="
         f"{int(row.route_direction_scheduled_periods)}; "
         f"confianza_homologacion={row.mapping_confidence}; "
-        f"sentido_gtfs_vigente="
+        f"sentido_gtfs_referencia="
         f"{bool(row.direction_in_current_gtfs)}"
     )
+
+
+def _joined(values: pd.Series) -> str:
+    return "|".join(
+        sorted(
+            {
+                str(value).strip()
+                for value in values
+                if pd.notna(value) and str(value).strip()
+            }
+        )
+    )
+
+
+def _ordered_periods(group: pd.DataFrame) -> str:
+    return "|".join(
+        group.sort_values("period_order", kind="stable")[
+            "period_code"
+        ]
+        .astype(str)
+        .drop_duplicates()
+        .tolist()
+    )
+
+
+def _ordered_time_ranges(group: pd.DataFrame) -> str:
+    ordered = group.sort_values("period_order", kind="stable")
+    values = (
+        ordered["start_time"].astype(str)
+        + "-"
+        + ordered["end_time"].astype(str)
+    )
+    return "|".join(values.drop_duplicates().tolist())
+
+
+def _case_id(
+    exception_type: str,
+    cause_code: str,
+    route_id: str,
+    direction_id: int,
+) -> str:
+    key = "|".join(
+        [exception_type, cause_code, route_id, str(direction_id)]
+    )
+    return "EXC-" + hashlib.sha256(key.encode("utf-8")).hexdigest()[:12].upper()
+
+
+def _build_exception_cases(
+    exceptions: pd.DataFrame,
+) -> pd.DataFrame:
+    columns = [field.name for field in NETWORK_EXCEPTION_CASE_SCHEMA]
+    if exceptions.empty:
+        return pd.DataFrame(columns=columns)
+
+    case_rows: list[dict[str, object]] = []
+    grouped = exceptions.groupby(
+        [
+            "period",
+            "reference_date",
+            "day_type",
+            "exception_type",
+            "probable_cause_code",
+            "route_id",
+            "direction_id",
+        ],
+        dropna=False,
+        sort=False,
+    )
+    for keys, group in grouped:
+        (
+            period,
+            reference_date,
+            day_type,
+            exception_type,
+            cause_code,
+            route_id,
+            direction_id,
+        ) = keys
+        details = CAUSE_DETAILS[str(cause_code)]
+        boardings = float(group["average_boardings"].sum())
+        high_confidence = float(
+            group["high_confidence_average_boardings"].sum()
+        )
+        departures = float(group["scheduled_departures"].sum())
+        impact = (
+            boardings
+            if str(exception_type) == DEMAND_WITHOUT_SUPPLY
+            else departures
+        )
+        route_total = (
+            float(group["route_direction_average_boardings"].iloc[0])
+            if str(exception_type) == DEMAND_WITHOUT_SUPPLY
+            else float(
+                group[
+                    "route_direction_scheduled_departures"
+                ].iloc[0]
+            )
+        )
+        workstream = CAUSE_WORKSTREAM[str(cause_code)]
+        priority_threshold = (
+            HIGH_DEMAND_PRIORITY_THRESHOLD
+            if str(exception_type) == DEMAND_WITHOUT_SUPPLY
+            else HIGH_SUPPLY_PRIORITY_THRESHOLD
+        )
+        case_rows.append(
+            {
+                "case_id": _case_id(
+                    str(exception_type),
+                    str(cause_code),
+                    str(route_id),
+                    int(direction_id),
+                ),
+                "period": str(period),
+                "reference_date": str(reference_date),
+                "day_type": str(day_type),
+                "review_workstream": workstream,
+                "workstream_description": WORKSTREAM_DETAILS[
+                    workstream
+                ],
+                "exception_type": str(exception_type),
+                "probable_cause_code": str(cause_code),
+                "probable_cause": str(details["description"]),
+                "evidence_level": str(details["evidence_level"]),
+                "audit_priority": _priority(
+                    str(exception_type),
+                    boardings,
+                    departures,
+                ),
+                "route_id": str(route_id),
+                "direction_id": int(direction_id),
+                "destination": _joined(group["destination"]),
+                "exception_period_count": int(
+                    group["period_code"].nunique()
+                ),
+                "exception_periods": _ordered_periods(group),
+                "exception_time_ranges": _ordered_time_ranges(group),
+                "average_boardings": round(boardings, 4),
+                "high_confidence_average_boardings": round(
+                    high_confidence,
+                    4,
+                ),
+                "high_confidence_demand_share_pct": round(
+                    _pct(high_confidence, boardings),
+                    4,
+                ),
+                "scheduled_departures": round(departures, 4),
+                "mapping_confidence": _joined(
+                    group["mapping_confidence"]
+                ),
+                "matched_to_reference_gtfs": bool(
+                    group["matched_to_reference_gtfs"].all()
+                ),
+                "direction_in_reference_gtfs": bool(
+                    group["direction_in_reference_gtfs"].all()
+                ),
+                "route_direction_average_boardings": round(
+                    float(
+                        group[
+                            "route_direction_average_boardings"
+                        ].iloc[0]
+                    ),
+                    4,
+                ),
+                "route_direction_scheduled_departures": round(
+                    float(
+                        group[
+                            "route_direction_scheduled_departures"
+                        ].iloc[0]
+                    ),
+                    4,
+                ),
+                "route_direction_observed_periods": int(
+                    group["route_direction_observed_periods"].iloc[0]
+                ),
+                "route_direction_scheduled_periods": int(
+                    group["route_direction_scheduled_periods"].iloc[0]
+                ),
+                "impact_value": round(impact, 4),
+                "impact_unit": str(group["impact_unit"].iloc[0]),
+                "priority_threshold_multiple": round(
+                    impact / priority_threshold,
+                    4,
+                ),
+                "impact_share_of_route_direction_pct": round(
+                    _pct(impact, route_total),
+                    4,
+                ),
+                "recommended_action": str(details["action"]),
+                "operational_decision_ready": False,
+                "automatic_action_allowed": False,
+            }
+        )
+    cases = pd.DataFrame(case_rows, columns=columns)
+    cases["_priority_order"] = cases["audit_priority"].map(
+        {"HIGH": 0, "MEDIUM": 1, "LOW": 2}
+    )
+    cases = cases.sort_values(
+        [
+            "_priority_order",
+            "priority_threshold_multiple",
+            "impact_share_of_route_direction_pct",
+            "review_workstream",
+            "route_id",
+            "direction_id",
+        ],
+        ascending=[True, False, False, True, True, True],
+        kind="stable",
+    )
+    return cases[columns].reset_index(drop=True)
+
+
+def _workstream_summary(
+    cases: pd.DataFrame,
+) -> list[dict[str, object]]:
+    if cases.empty:
+        return []
+    grouped = (
+        cases.groupby("review_workstream", as_index=False)
+        .agg(
+            cases=("case_id", "size"),
+            high_priority_cases=(
+                "audit_priority",
+                lambda values: int(values.eq("HIGH").sum()),
+            ),
+            average_boardings=("average_boardings", "sum"),
+            scheduled_departures=("scheduled_departures", "sum"),
+        )
+        .sort_values(
+            ["high_priority_cases", "cases", "review_workstream"],
+            ascending=[False, False, True],
+            kind="stable",
+        )
+    )
+    rows: list[dict[str, object]] = []
+    for row in grouped.itertuples(index=False):
+        rows.append(
+            {
+                "review_workstream": str(row.review_workstream),
+                "description": WORKSTREAM_DETAILS[
+                    str(row.review_workstream)
+                ],
+                "cases": int(row.cases),
+                "high_priority_cases": int(row.high_priority_cases),
+                "average_boardings": round(
+                    float(row.average_boardings),
+                    4,
+                ),
+                "scheduled_departures": round(
+                    float(row.scheduled_departures),
+                    4,
+                ),
+            }
+        )
+    return rows
+
+
+def _top_cases(
+    cases: pd.DataFrame,
+    top_n: int,
+) -> list[dict[str, object]]:
+    rows: list[dict[str, object]] = []
+    for row in cases.head(top_n).itertuples(index=False):
+        rows.append(
+            {
+                "case_id": str(row.case_id),
+                "review_workstream": str(row.review_workstream),
+                "exception_type": str(row.exception_type),
+                "probable_cause_code": str(row.probable_cause_code),
+                "audit_priority": str(row.audit_priority),
+                "route_id": str(row.route_id),
+                "direction_id": int(row.direction_id),
+                "destination": str(row.destination),
+                "exception_period_count": int(
+                    row.exception_period_count
+                ),
+                "exception_periods": str(row.exception_periods),
+                "average_boardings": round(
+                    float(row.average_boardings),
+                    4,
+                ),
+                "scheduled_departures": round(
+                    float(row.scheduled_departures),
+                    4,
+                ),
+                "priority_threshold_multiple": round(
+                    float(row.priority_threshold_multiple),
+                    4,
+                ),
+                "impact_share_of_route_direction_pct": round(
+                    float(row.impact_share_of_route_direction_pct),
+                    4,
+                ),
+            }
+        )
+    return rows
 
 
 def _top_rows(
@@ -448,10 +816,10 @@ def audit_network_exceptions(
     ].map(
         lambda code: CAUSE_DETAILS[str(code)]["action"]
     )
-    exceptions["matched_to_current_gtfs"] = exceptions[
+    exceptions["matched_to_reference_gtfs"] = exceptions[
         "matched_to_current_gtfs"
     ].fillna(False).astype(bool)
-    exceptions["direction_in_current_gtfs"] = exceptions[
+    exceptions["direction_in_reference_gtfs"] = exceptions[
         "direction_in_current_gtfs"
     ].fillna(False).astype(bool)
     exceptions["direction_id"] = exceptions["direction_id"].astype("int8")
@@ -480,6 +848,29 @@ def audit_network_exceptions(
     exceptions = exceptions[
         [field.name for field in NETWORK_EXCEPTION_SCHEMA]
     ].reset_index(drop=True)
+    cases = _build_exception_cases(exceptions)
+    if cases["case_id"].duplicated().any():
+        raise NetworkExceptionAuditError(
+            "La consolidación produjo case_id duplicados."
+        )
+    if (
+        cases["operational_decision_ready"].any()
+        or cases["automatic_action_allowed"].any()
+    ):
+        raise NetworkExceptionAuditError(
+            "La auditoría no puede habilitar decisiones automáticas."
+        )
+    if int(cases["exception_period_count"].sum()) != len(exceptions):
+        raise NetworkExceptionAuditError(
+            "Los períodos consolidados no concilian con las excepciones."
+        )
+    for metric in ("average_boardings", "scheduled_departures"):
+        detail_total = float(exceptions[metric].sum())
+        case_total = float(cases[metric].sum())
+        if abs(detail_total - case_total) > 1e-6:
+            raise NetworkExceptionAuditError(
+                f"Los casos no conservan el total de {metric}."
+            )
 
     demand_mask = exceptions["exception_type"].eq(
         DEMAND_WITHOUT_SUPPLY
@@ -513,6 +904,11 @@ def audit_network_exceptions(
     )
     output_path = processed_dir / f"{artifact_stem}.parquet"
     csv_path = processed_dir / f"{artifact_stem}.csv"
+    case_stem = (
+        f"network_exception_cases_{period_token}_{date_token}_{day_token}"
+    )
+    case_output_path = processed_dir / f"{case_stem}.parquet"
+    case_csv_path = processed_dir / f"{case_stem}.csv"
     report_path = reports_dir / f"{artifact_stem}.json"
 
     table = pa.Table.from_pandas(
@@ -523,6 +919,18 @@ def audit_network_exceptions(
     )
     pq.write_table(table, output_path, compression="zstd")
     exceptions.to_csv(csv_path, index=False, encoding="utf-8-sig")
+    case_table = pa.Table.from_pandas(
+        cases,
+        schema=NETWORK_EXCEPTION_CASE_SCHEMA,
+        preserve_index=False,
+        safe=True,
+    )
+    pq.write_table(
+        case_table,
+        case_output_path,
+        compression="zstd",
+    )
+    cases.to_csv(case_csv_path, index=False, encoding="utf-8-sig")
 
     priority_counts = {
         priority: int(
@@ -530,16 +938,23 @@ def audit_network_exceptions(
         )
         for priority in ("HIGH", "MEDIUM", "LOW")
     }
+    case_priority_counts = {
+        priority: int(cases["audit_priority"].eq(priority).sum())
+        for priority in ("HIGH", "MEDIUM", "LOW")
+    }
     result = NetworkExceptionAuditResult(
         source_path=str(kpi_path),
         output_path=str(output_path),
         csv_path=str(csv_path),
+        case_output_path=str(case_output_path),
+        case_csv_path=str(case_csv_path),
         report_path=str(report_path),
         period=period,
         reference_date=reference_date,
         day_type=day_type,
         source_rows=source_rows,
         exception_rows=int(len(exceptions)),
+        exception_case_rows=int(len(cases)),
         demand_without_supply_rows=int(demand_mask.sum()),
         demand_without_supply_average_boardings=round(
             demand_without_supply_boardings, 4
@@ -577,7 +992,14 @@ def audit_network_exceptions(
             ),
         },
         priority_counts=priority_counts,
+        case_priority_counts=case_priority_counts,
+        high_priority_case_rows=case_priority_counts["HIGH"],
+        operational_decision_ready_rows=int(
+            cases["operational_decision_ready"].sum()
+        ),
         cause_summary=_cause_summary(exceptions),
+        workstream_summary=_workstream_summary(cases),
+        top_cases=_top_cases(cases, top_n),
         top_demand_without_supply=_top_rows(
             exceptions,
             DEMAND_WITHOUT_SUPPLY,
@@ -588,6 +1010,7 @@ def audit_network_exceptions(
             SUPPLY_WITHOUT_DEMAND,
             top_n,
         ),
+        automatic_action_allowed=False,
     )
     report_path.write_text(
         json.dumps(asdict(result), ensure_ascii=False, indent=2),

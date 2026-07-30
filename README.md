@@ -443,6 +443,8 @@ data/processed/operational_supply_AAAA_MM_DD.parquet
 data/processed/network_kpis_AAAA_MM_AAAA_MM_DD_tipo_dia.parquet
 data/processed/network_exceptions_AAAA_MM_AAAA_MM_DD_tipo_dia.parquet
 data/processed/network_exceptions_AAAA_MM_AAAA_MM_DD_tipo_dia.csv
+data/processed/network_exception_cases_AAAA_MM_AAAA_MM_DD_tipo_dia.parquet
+data/processed/network_exception_cases_AAAA_MM_AAAA_MM_DD_tipo_dia.csv
 data/processed/route_variant_candidates_AAAA_MM_AAAA_MM_DD_tipo_dia.parquet
 data/processed/route_variant_candidates_AAAA_MM_AAAA_MM_DD_tipo_dia.csv
 data/processed/route_variant_evidence_AAAA_MM_AAAA_MM_DD_tipo_dia.parquet
@@ -508,11 +510,11 @@ python -m redopt.cli audit-network-exceptions --period 2026-04 --reference-date 
 
 El comando distingue entre señales observables:
 
-- demanda homologada a un sentido que no está en el GTFS vigente;
+- demanda homologada a un sentido que no está en el GTFS de referencia;
 - homologación de servicio que requiere revisión;
 - demanda sin programación para todo el recorrido-sentido;
 - desalineación de demanda y oferta en un período específico;
-- oferta no respaldada por el GTFS vigente;
+- oferta no respaldada por el GTFS de referencia;
 - recorrido-sentido sin demanda homologada en todo el día;
 - período con oferta, pero sin demanda observada.
 
@@ -520,18 +522,37 @@ Las prioridades `HIGH`, `MEDIUM` y `LOW` indican el orden recomendado de
 auditoría según subidas promedio o salidas programadas. No representan por sí
 solas déficit o exceso de buses.
 
+Además de conservar las filas por período, el comando las consolida en casos
+únicos por recorrido, sentido, tipo de excepción y causa. Para la corrida de
+abril, las 438 filas se convierten en 246 casos:
+
+- 21 casos `DATA_INTEGRATION_REVIEW`;
+- 186 casos `TEMPORAL_ALIGNMENT_REVIEW`;
+- 39 casos `DEMAND_COVERAGE_REVIEW`.
+
+La prioridad de cada caso usa el impacto acumulado de todos sus períodos. Los
+49 casos `HIGH` son los primeros que deben investigarse, pero mantienen
+`operational_decision_ready=False` y `automatic_action_allowed=False`.
+
 Los resultados se guardan en:
 
 ```text
 data/processed/network_exceptions_AAAA_MM_AAAA_MM_DD_tipo_dia.parquet
 data/processed/network_exceptions_AAAA_MM_AAAA_MM_DD_tipo_dia.csv
+data/processed/network_exception_cases_AAAA_MM_AAAA_MM_DD_tipo_dia.parquet
+data/processed/network_exception_cases_AAAA_MM_AAAA_MM_DD_tipo_dia.csv
 reports/network_exceptions_AAAA_MM_AAAA_MM_DD_tipo_dia.json
 ```
 
-El CSV usa UTF-8 con BOM para facilitar su apertura en Excel. Después de
-generar estos archivos, vuelve a ejecutar `project-status`; el control integral
-reconciliará los conteos del diagnóstico con los KPIs originales y comprobará
-que el reporte esté vigente.
+Los CSV usan UTF-8 con BOM para facilitar su apertura en Excel. Abre la cola
+consolidada con:
+
+```powershell
+Invoke-Item ".\data\processed\network_exception_cases_2026_04_2026_04_13_laboral.csv"
+```
+
+Después vuelve a ejecutar `project-status`; el control integral reconciliará
+filas, casos, prioridades y bloqueos de seguridad con los KPIs originales.
 
 ## 20. Auditar relaciones entre variantes
 
