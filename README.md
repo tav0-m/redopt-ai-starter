@@ -151,6 +151,12 @@ Con sentido específico:
 python -m redopt.cli map-route --route 210 --direction 0
 ```
 
+Para reproducir la red vigente en una fecha histórica:
+
+```powershell
+python -m redopt.cli map-route --route B03 --direction 0 --reference-date 2026-04-13
+```
+
 Con sentido y destino específicos:
 
 ```powershell
@@ -162,8 +168,10 @@ especifica un destino, el nombre del HTML también lo identifica.
 
 El panel del mapa muestra el inicio, el término, el destino, la cantidad de
 paradas y la participación del patrón representado. Los marcadores `I` y `T`
-identifican inicio y término; las capas permiten ocultar sentidos o paradas y
-el control de pantalla completa facilita la inspección.
+identifican inicio y término. Si el patrón es circular, el panel cambia a
+`Inicio de referencia` y `Cierre del circuito`, informa la separación del
+cierre y usa los marcadores `I` y `C`. Las capas permiten ocultar sentidos o
+paradas y el control de pantalla completa facilita la inspección.
 
 El patrón mostrado es el más frecuente dentro de cada sentido, no simplemente
 el viaje más largo. Esto evita presentar como recorrido principal una variante
@@ -435,6 +443,7 @@ data/processed/route_catalog.csv
 data/processed/route_direction_destinations.csv
 data/processed/trip_stop_sequence.parquet  # o .csv.gz como respaldo
 data/processed/route_summary.csv
+data/processed/route_circularity.csv
 data/processed/demand_boardings_AAAA_MM.parquet
 data/processed/stage_boardings_AAAA_MM.parquet
 data/processed/stage_od_AAAA_MM.parquet
@@ -475,6 +484,7 @@ reports/route_variant_decisions_AAAA_MM_AAAA_MM_DD_tipo_dia.json
 reports/route_variant_evidence_AAAA_MM_AAAA_MM_DD_tipo_dia.json
 reports/variant_evidence_requests_AAAA_MM_AAAA_MM_DD_tipo_dia.json
 reports/route_variant_override_proposals_AAAA_MM_AAAA_MM_DD_tipo_dia.json
+reports/route_circularity_AAAA_MM_DD.json
 reports/network_ranking_AAAA_MM_AAAA_MM_DD_tipo_dia_*.json
 reports/route_load_profile_AAAA_MM_recorrido_tipo_dia.json
 reports/maps/*.html
@@ -764,7 +774,34 @@ Todas las filas mantienen `proposal_only=True` y
 `automatic_application_allowed=False`. El comando no modifica
 `stage_service_crosswalk`, los KPIs ni la demanda.
 
-## 25. Criterios de éxito
+## 25. Auditar recorridos circulares
+
+La clasificación se construye automáticamente junto con las tablas de red y
+queda en `route_circularity.csv`. Para auditar el snapshot vigente al
+13 de abril de 2026:
+
+```powershell
+python -m redopt.cli audit-circular-routes --reference-date 2026-04-13 --top 20
+```
+
+La regla conservadora exige una distancia de viaje de al menos `2 km` y,
+además, que la primera y última parada coincidan o que estén separadas por no
+más de `0,5 km` y representen como máximo `10 %` de la distancia total. Un
+recorrido-sentido queda `CONFIRMED_CIRCULAR` cuando al menos `80 %` de sus
+plantillas cumplen la regla. Los casos parciales quedan
+`MIXED_PATTERN_REVIEW`.
+
+En el snapshot `V161.20260314`, vigente para la fecha de análisis, se
+clasificaron `734` recorrido-sentido: `102` circulares confirmados, cero
+patrones mixtos y cero casos con geometría insuficiente. B03 sentido 0 tiene
+`25/25` plantillas circulares y un cierre mediano de `0,0711 km`.
+
+Esta etapa sólo diagnostica compatibilidad. Los circulares quedan con
+`CIRCULAR_REVIEW_REQUIRED` y
+`automatic_profile_model_change_allowed=False`; por seguridad no se fuerza un
+perfil lineal ni se modifica demanda, oferta u homologaciones.
+
+## 26. Criterios de éxito
 
 - Cero errores críticos en la validación.
 - Catálogo de recorridos generado.
@@ -784,18 +821,21 @@ Todas las filas mantienen `proposal_only=True` y
 - Solicitudes de evidencia priorizadas y conciliadas con cada decisión
   bloqueada.
 - Overrides simulados por período sin aplicación automática.
+- Circularidad clasificada por recorrido-sentido sin cambiar perfiles
+  automáticamente.
 - Ranking de red reproducible con filtros de calidad y confianza.
 - Perfil de carga con balance final cero y cobertura de secuencia explícita.
 - Resultados reproducibles desde cero.
 
-## 26. Siguiente etapa
+## 27. Siguiente etapa
 
-Obtener un GTFS histórico o trazado oficial vigente al 13 de abril de 2026 y
-una regla DTPM/AFC que confirme si los códigos técnicos observados deben
-atribuirse a `210v` o `506v` fuera de los horarios de las variantes `e`.
+Obtener una regla DTPM/AFC que confirme si los códigos técnicos observados
+deben atribuirse a `210v` o `506v` fuera de los horarios de las variantes `e`.
 Mientras esas fuentes no existan, conservar las cuatro decisiones como
 `PENDING` o registrar `NEEDS_EVIDENCE`, siempre con revisor, fecha y
 fundamento. La cola `variant_evidence_requests` especifica las ocho gestiones
 necesarias y su prioridad. Sólo una decisión sustentada podrá alimentar la
-simulación de overrides. Luego se modelarán recorridos circulares y se
-incorporarán regularidad real, velocidades, calendario y eventos.
+simulación de overrides. La circularidad geométrica ya está clasificada; el
+siguiente desarrollo es un perfil de carga específico para circuitos que
+respete el punto de corte de referencia y pruebe sensibilidad a ese corte.
+Después se incorporarán regularidad real, velocidades, calendario y eventos.

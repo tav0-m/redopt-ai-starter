@@ -5,6 +5,7 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
+from redopt.processing.circularity import build_route_circularity
 from redopt.processing.destinations import build_route_direction_destinations
 from redopt.utils import gtfs_time_to_seconds, read_gtfs_csv
 
@@ -309,11 +310,39 @@ def build_network_tables(gtfs_dir: Path, processed_dir: Path) -> dict[str, Path]
         )
         .sort_values(["route_name", "direction_id"])
     )
+    circularity = build_route_circularity(
+        sequence=sequence,
+        route_catalog=route_catalog,
+        trip_distances=trip_distances,
+    )
+    circularity_fields = [
+        "route_id",
+        "direction_id",
+        "circularity_status",
+        "circularity_evidence",
+        "circular_trip_share_pct",
+        "median_terminal_distance_km",
+        "load_profile_model_status",
+        "automatic_profile_model_change_allowed",
+    ]
+    route_catalog = route_catalog.merge(
+        circularity[circularity_fields],
+        on=["route_id", "direction_id"],
+        how="left",
+        validate="one_to_one",
+    )
+    route_summary = route_summary.merge(
+        circularity[circularity_fields],
+        on=["route_id", "direction_id"],
+        how="left",
+        validate="one_to_one",
+    )
 
     catalog_path = processed_dir / "route_catalog.csv"
     destinations_path = processed_dir / "route_direction_destinations.csv"
     summary_path = processed_dir / "route_summary.csv"
     sequence_path = processed_dir / "trip_stop_sequence.parquet"
+    circularity_path = processed_dir / "route_circularity.csv"
 
     route_catalog.to_csv(catalog_path, index=False, encoding="utf-8-sig")
     destinations.to_csv(
@@ -322,6 +351,11 @@ def build_network_tables(gtfs_dir: Path, processed_dir: Path) -> dict[str, Path]
         encoding="utf-8-sig",
     )
     route_summary.to_csv(summary_path, index=False, encoding="utf-8-sig")
+    circularity.to_csv(
+        circularity_path,
+        index=False,
+        encoding="utf-8-sig",
+    )
     try:
         sequence.to_parquet(sequence_path, index=False)
         final_sequence_path = sequence_path
@@ -338,5 +372,6 @@ def build_network_tables(gtfs_dir: Path, processed_dir: Path) -> dict[str, Path]
         "catálogo de recorridos": catalog_path,
         "destinos por recorrido": destinations_path,
         "resumen de recorridos": summary_path,
+        "circularidad de recorridos": circularity_path,
         "secuencia de paradas": final_sequence_path,
     }

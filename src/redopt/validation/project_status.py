@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import csv
 import json
 import re
 from dataclasses import asdict, dataclass
@@ -467,6 +468,7 @@ def build_project_status(
         gtfs_network_dir / "route_direction_destinations.csv"
     )
     route_summary_path = gtfs_network_dir / "route_summary.csv"
+    route_circularity_path = gtfs_network_dir / "route_circularity.csv"
     trip_sequence_path = (
         gtfs_network_dir / "trip_stop_sequence.parquet"
     )
@@ -496,6 +498,11 @@ def build_project_status(
         ("processed.destinations", destinations_path, "destinos"),
         ("processed.route_summary", route_summary_path, "resumen de rutas"),
         (
+            "processed.route_circularity",
+            route_circularity_path,
+            "clasificación de circularidad",
+        ),
+        (
             "processed.trip_sequence",
             trip_sequence_path,
             "secuencia de paradas",
@@ -512,6 +519,149 @@ def build_project_status(
         ("processed.network", network_path, "KPIs de red"),
     ):
         checks.file(key, "procesados", path, label)
+
+    if route_circularity_path.exists():
+        circular_required = {
+            "route_id",
+            "direction_id",
+            "scheduled_trip_templates",
+            "circular_trip_templates",
+            "circularity_status",
+            "load_profile_model_status",
+            "automatic_profile_model_change_allowed",
+        }
+        allowed_circular_statuses = {
+            "CONFIRMED_CIRCULAR",
+            "MIXED_PATTERN_REVIEW",
+            "NON_CIRCULAR",
+            "INSUFFICIENT_GEOMETRY",
+        }
+        try:
+            with route_circularity_path.open(
+                "r",
+                encoding="utf-8-sig",
+                newline="",
+            ) as source:
+                reader = csv.DictReader(source)
+                columns = set(reader.fieldnames or [])
+                circular_rows = list(reader)
+            missing_circular_columns = sorted(
+                circular_required - columns
+            )
+            circular_keys = [
+                (
+                    str(row.get("route_id", "")).strip().casefold(),
+                    str(row.get("direction_id", "")).strip(),
+                )
+                for row in circular_rows
+            ]
+            circular_keys_valid = all(
+                route_id and direction_id
+                for route_id, direction_id in circular_keys
+            )
+            circular_statuses = {
+                str(row.get("circularity_status", "")).strip()
+                for row in circular_rows
+            }
+            unsafe_circular_rows = sum(
+                str(
+                    row.get(
+                        "automatic_profile_model_change_allowed",
+                        "",
+                    )
+                )
+                .strip()
+                .casefold()
+                not in {"false", "0", "no"}
+                for row in circular_rows
+            )
+            confirmed_circular_rows = sum(
+                str(row.get("circularity_status", "")).strip()
+                == "CONFIRMED_CIRCULAR"
+                for row in circular_rows
+            )
+            mixed_circular_rows = sum(
+                str(row.get("circularity_status", "")).strip()
+                == "MIXED_PATTERN_REVIEW"
+                for row in circular_rows
+            )
+            circularity_valid = (
+                bool(circular_rows)
+                and not missing_circular_columns
+                and circular_keys_valid
+                and len(circular_keys) == len(set(circular_keys))
+                and circular_statuses.issubset(
+                    allowed_circular_statuses
+                )
+            )
+        except (OSError, csv.Error, TypeError, ValueError):
+            circular_rows = []
+            missing_circular_columns = []
+            unsafe_circular_rows = -1
+            confirmed_circular_rows = -1
+            mixed_circular_rows = -1
+            circularity_valid = False
+        checks.add(
+            "quality.route_circularity",
+            "calidad",
+            "PASS" if circularity_valid else "FAIL",
+            (
+                "La clasificación de circularidad tiene claves y estados "
+                "válidos."
+                if circularity_valid
+                else "La clasificación de circularidad es inconsistente."
+            ),
+            actual={
+                "rows": len(circular_rows),
+                "confirmed_circular_rows": confirmed_circular_rows,
+                "mixed_pattern_review_rows": mixed_circular_rows,
+                "missing_columns": missing_circular_columns,
+            },
+            expected={
+                "rows": "> 0",
+                "unique_route_directions": True,
+                "allowed_statuses": sorted(allowed_circular_statuses),
+            },
+        )
+        checks.add(
+            "safety.circularity_no_auto_profile_change",
+            "seguridad",
+            "PASS" if unsafe_circular_rows == 0 else "FAIL",
+            (
+                "La circularidad no cambia modelos de carga "
+                "automáticamente."
+                if unsafe_circular_rows == 0
+                else (
+                    f"{unsafe_circular_rows} filas habilitan cambios "
+                    "automáticos."
+                )
+            ),
+            actual=unsafe_circular_rows,
+            expected=0,
+        )
+        checks.add(
+            "model.circular_routes_review",
+            "modelado",
+            (
+                "FAIL"
+                if not circularity_valid
+                else "WARN"
+                if confirmed_circular_rows > 0
+                else "PASS"
+            ),
+            (
+                f"{confirmed_circular_rows} recorrido-sentido circulares "
+                "requieren un modelo de carga específico."
+                if circularity_valid and confirmed_circular_rows > 0
+                else (
+                    "No hay recorridos circulares pendientes."
+                    if circularity_valid
+                    else "No se pudo evaluar la circularidad."
+                )
+            ),
+            actual=confirmed_circular_rows,
+            expected=0,
+        )
 
     gtfs_report_path = (
         reports_dir / "data_quality_report.json"

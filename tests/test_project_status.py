@@ -56,6 +56,16 @@ def _write_healthy_project(path: Path) -> tuple[Path, Path]:
         "network_kpis_2026_04_2026_04_13_laboral.parquet",
     ):
         (processed / filename).write_bytes(b"test")
+    (processed / "route_circularity.csv").write_text(
+        (
+            "route_id,direction_id,scheduled_trip_templates,"
+            "circular_trip_templates,circularity_status,"
+            "load_profile_model_status,"
+            "automatic_profile_model_change_allowed\n"
+            "R1,0,1,0,NON_CIRCULAR,LINEAR_MODEL_SUPPORTED,False\n"
+        ),
+        encoding="utf-8",
+    )
 
     _write_json(
         reports / "data_quality_report.json",

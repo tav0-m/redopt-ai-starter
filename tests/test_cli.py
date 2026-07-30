@@ -91,6 +91,18 @@ def test_map_route_exposes_destination_option() -> None:
 
     assert result.exit_code == 0
     assert "--destination" in result.stdout
+    assert "--reference-date" in result.stdout
+
+
+def test_audit_circular_routes_is_registered() -> None:
+    result = runner.invoke(
+        app,
+        ["audit-circular-routes", "--help"],
+    )
+
+    assert result.exit_code == 0
+    assert "--reference-date" in result.stdout
+    assert "--top" in result.stdout
 
 
 def test_process_demand_is_registered() -> None:

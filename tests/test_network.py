@@ -101,6 +101,7 @@ def test_build_network_uses_shape_distance(
     summary = pd.read_csv(outputs["resumen de recorridos"])
     catalog = pd.read_csv(outputs["catálogo de recorridos"])
     destinations = pd.read_csv(outputs["destinos por recorrido"])
+    circularity = pd.read_csv(processed_dir / "route_circularity.csv")
 
     assert summary.loc[0, "distance_source"] == "shape"
     assert summary.loc[0, "distance_coverage_pct"] == 100
@@ -108,7 +109,14 @@ def test_build_network_uses_shape_distance(
     assert catalog.loc[0, "primary_destination"] == "Test destination"
     assert not bool(catalog.loc[0, "has_destination_variants"])
     assert destinations.loc[0, "trip_share_pct"] == 100
+    assert circularity.loc[0, "circularity_status"] == "NON_CIRCULAR"
+    assert (
+        circularity.loc[0, "load_profile_model_status"]
+        == "LINEAR_MODEL_SUPPORTED"
+    )
+    assert catalog.loc[0, "circularity_status"] == "NON_CIRCULAR"
     assert outputs["secuencia de paradas"].exists()
+    assert (processed_dir / "route_circularity.csv").exists()
 
 
 def test_build_network_falls_back_to_stop_sequence(

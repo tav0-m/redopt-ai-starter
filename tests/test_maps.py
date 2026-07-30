@@ -224,6 +224,31 @@ def _add_pattern_variants(gtfs_dir: Path) -> None:
     stop_times.to_csv(gtfs_dir / "stop_times.txt", index=False)
 
 
+def _close_primary_direction(gtfs_dir: Path) -> None:
+    stop_times = pd.read_csv(
+        gtfs_dir / "stop_times.txt",
+        dtype="string",
+    )
+    stop_times = pd.concat(
+        [
+            stop_times,
+            pd.DataFrame(
+                [
+                    {
+                        "trip_id": "T1",
+                        "arrival_time": "08:20:00",
+                        "departure_time": "08:20:00",
+                        "stop_id": "A",
+                        "stop_sequence": "3",
+                    }
+                ]
+            ),
+        ],
+        ignore_index=True,
+    )
+    stop_times.to_csv(gtfs_dir / "stop_times.txt", index=False)
+
+
 def test_invalid_direction_lists_available_options(
     workspace_tmp_path: Path,
 ) -> None:
@@ -357,3 +382,25 @@ def test_map_uses_dominant_pattern_instead_of_longest_rare_variant(
     assert "2 paradas · 2/3 viajes" in html_content
     assert "66.7% de los viajes del sentido" in html_content
     assert "Rare variant stop" not in html_content
+
+
+def test_circular_map_identifies_reference_start_and_closure(
+    workspace_tmp_path: Path,
+) -> None:
+    gtfs_dir = workspace_tmp_path / "gtfs"
+    _write_map_gtfs(gtfs_dir)
+    _close_primary_direction(gtfs_dir)
+
+    output = create_route_map(
+        gtfs_dir=gtfs_dir,
+        output_dir=workspace_tmp_path / "maps",
+        route_query="B03",
+        direction_id="0",
+    )
+
+    html_content = output.read_text(encoding="utf-8")
+    assert "Inicio de referencia:</b> Stop A" in html_content
+    assert "Cierre del circuito:</b> Stop A" in html_content
+    assert "Circular (patrón representativo)" in html_content
+    assert "Cierre circular S0" in html_content
+    assert '<i class="redopt-key-end">C</i>' in html_content

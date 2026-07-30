@@ -77,6 +77,40 @@ Las tablas derivadas de un snapshot histórico se aíslan en
 La distancia usa primero la geometría de `shapes.txt`. Si una geometría no está
 disponible, se aproxima mediante la secuencia de coordenadas de las paradas.
 
+## route_circularity.csv
+
+Clasificación geométrica por `route_id + direction_id`. En snapshots
+históricos se guarda dentro de
+`data/processed/gtfs_snapshots/AAAA-MM-DD/`.
+
+| Campo | Uso |
+|---|---|
+| scheduled_trip_templates | Plantillas programadas del recorrido-sentido |
+| distinct_stop_patterns | Secuencias de parada diferentes |
+| dominant_pattern_trip_templates / dominant_pattern_share_pct | Soporte del patrón representativo |
+| median_trip_distance_km / distance_source | Distancia mediana y origen del cálculo |
+| median_terminal_distance_km / p90_terminal_distance_km | Separación entre primera y última parada |
+| median_closure_ratio_pct | Separación terminal / distancia del viaje × 100 |
+| same_terminal_stop_trip_templates | Plantillas que repiten exactamente la parada inicial |
+| circular_trip_templates / circular_trip_share_pct | Plantillas que cumplen la regla geométrica |
+| reference_start_stop_* / reference_end_stop_* | Extremos del patrón dominante usados en el mapa |
+| circularity_status | `CONFIRMED_CIRCULAR`, `MIXED_PATTERN_REVIEW`, `NON_CIRCULAR` o `INSUFFICIENT_GEOMETRY` |
+| circularity_evidence | `HIGH`, `MEDIUM` o `LOW`, según soporte y consistencia |
+| load_profile_model_status | Compatibilidad o revisión requerida antes de estimar carga |
+| automatic_profile_model_change_allowed | Siempre `False`; impide alterar perfiles automáticamente |
+
+La regla vigente requiere distancia mínima de `2 km`, separación terminal
+máxima de `0,5 km`, razón de cierre máxima de `10 %` y al menos `80 %` de
+plantillas circulares para confirmar el recorrido-sentido. La clasificación
+es diagnóstica y no reasigna demanda ni cambia el modelo de carga.
+
+## route_circularity_AAAA_MM_DD.json
+
+Auditoría reproducible del snapshot seleccionado por fecha. Resume conteos por
+estado, participación de plantillas circulares, umbrales empleados, versión y
+vigencia del GTFS y una lista priorizada de circuitos. El campo
+`automatic_profile_model_change_allowed` permanece en `False`.
+
 ## route_direction_destinations.csv
 
 | Campo | Uso |

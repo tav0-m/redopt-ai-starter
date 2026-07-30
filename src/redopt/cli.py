@@ -8,6 +8,10 @@ import typer
 from rich.console import Console
 from rich.table import Table
 
+from redopt.analysis.circular_routes import (
+    CircularRouteAuditError,
+    audit_circular_routes,
+)
 from redopt.analysis.demand import DemandSummaryError, build_demand_summary
 from redopt.analysis.network_kpis import (
     NetworkKpiError,
@@ -153,6 +157,7 @@ def _reference_gtfs(
             "route_catalog.csv",
             "route_direction_destinations.csv",
             "route_summary.csv",
+            "route_circularity.csv",
             "trip_stop_sequence.parquet",
         }
         missing = sorted(
@@ -580,6 +585,132 @@ def route_destinations(
     console.print(f"Mostrando {len(display)} destino(s).")
 
 
+@app.command("audit-circular-routes")
+def audit_circular_routes_command(
+    reference_date: str = typer.Option(
+        "2026-04-13",
+        "--reference-date",
+        help="Fecha AAAA-MM-DD que debe cubrir el snapshot GTFS.",
+    ),
+    top: int = typer.Option(
+        20,
+        "--top",
+        min=1,
+        max=200,
+        help="Cantidad máxima de recorridos circulares mostrados.",
+    ),
+) -> None:
+    settings = _settings()
+    try:
+        selected_date = date.fromisoformat(reference_date.strip())
+    except ValueError:
+        raise typer.BadParameter(
+            "--reference-date debe usar el formato AAAA-MM-DD."
+        ) from None
+    try:
+        snapshot, gtfs_dir, network_dir = _reference_gtfs(
+            settings,
+            selected_date,
+        )
+        result = audit_circular_routes(
+            circularity_path=network_dir / "route_circularity.csv",
+            feed_info_path=gtfs_dir / "feed_info.txt",
+            reports_dir=settings.reports_dir,
+            reference_date=selected_date,
+            top_n=top,
+        )
+    except (
+        CircularRouteAuditError,
+        GtfsSnapshotError,
+        OSError,
+        ValueError,
+    ) as exc:
+        console.print(
+            "[red]No se pudo auditar la circularidad:[/red] "
+            f"{exc}"
+        )
+        raise typer.Exit(code=2) from None
+
+    summary = Table(
+        title=(
+            f"Circularidad GTFS — {result.reference_date} — "
+            f"{result.feed_version}"
+        )
+    )
+    summary.add_column("Métrica")
+    summary.add_column("Valor", justify="right")
+    summary.add_row(
+        "Recorrido-sentido clasificados",
+        f"{result.route_direction_rows:,}",
+    )
+    summary.add_row(
+        "Circulares confirmados",
+        f"{result.confirmed_circular_rows:,}",
+    )
+    summary.add_row(
+        "Patrones mixtos por revisar",
+        f"{result.mixed_pattern_review_rows:,}",
+    )
+    summary.add_row(
+        "Geometría insuficiente",
+        f"{result.insufficient_geometry_rows:,}",
+    )
+    summary.add_row(
+        "Viajes de plantillas circulares",
+        f"{result.circular_trip_templates:,}",
+    )
+    summary.add_row(
+        "Participación de viajes circulares",
+        (
+            f"{_format_number_es(
+                result.circular_trip_template_share_pct,
+                4,
+            )}%"
+        ),
+    )
+    summary.add_row("Estado", result.overall_status)
+    console.print(summary)
+
+    routes = Table(title=f"Circulares prioritarios — top {top}")
+    routes.add_column("Recorrido")
+    routes.add_column("Sentido", justify="right")
+    routes.add_column("Destino")
+    routes.add_column("Viajes", justify="right")
+    routes.add_column("Distancia", justify="right")
+    routes.add_column("Cierre", justify="right")
+    routes.add_column("Modelo de carga")
+    for row in result.top_circular_routes:
+        routes.add_row(
+            str(row["route_id"]),
+            str(row["direction_id"]),
+            str(row["destination"]),
+            f"{int(row['scheduled_trip_templates']):,}",
+            f"{_format_number_es(row['median_trip_distance_km'], 2)} km",
+            (
+                f"{_format_number_es(
+                    row['median_terminal_distance_km'],
+                    3,
+                )} km"
+            ),
+            str(row["load_profile_model_status"]),
+        )
+    console.print(routes)
+    console.print(
+        "Umbrales: distancia >= "
+        f"{result.thresholds['minimum_trip_distance_km']} km; "
+        "cierre <= "
+        f"{result.thresholds['maximum_terminal_gap_km']} km; "
+        "razón de cierre <= "
+        f"{result.thresholds['maximum_closure_ratio_pct']}%."
+    )
+    console.print(f"Clasificación: {result.source_path}")
+    console.print(f"Reporte: {result.report_path}")
+    console.print(
+        "[yellow]La detección marca compatibilidad del modelo; no "
+        "modifica perfiles de carga automáticamente.[/yellow]"
+    )
+
+
 @app.command("map-route")
 def map_route(
     route: str = typer.Option(..., help="route_id o nombre corto."),
@@ -594,9 +725,30 @@ def map_route(
         None,
         help="Destino exacto mostrado por route-destinations.",
     ),
+    reference_date: str | None = typer.Option(
+        None,
+        "--reference-date",
+        help=(
+            "Fecha AAAA-MM-DD del snapshot GTFS. Si se omite, usa "
+            "el feed actual descargado por run_pipeline.py."
+        ),
+    ),
 ) -> None:
     settings = _settings()
-    gtfs_dir = settings.raw_dir / "gtfs"
+    snapshot: GtfsSnapshot | None = None
+    if reference_date is None:
+        gtfs_dir = settings.raw_dir / "gtfs"
+    else:
+        try:
+            selected_date = date.fromisoformat(reference_date.strip())
+        except ValueError:
+            raise typer.BadParameter(
+                "--reference-date debe usar el formato AAAA-MM-DD."
+            ) from None
+        snapshot, gtfs_dir, _ = _reference_gtfs(
+            settings,
+            selected_date,
+        )
     if not gtfs_dir.exists():
         raise typer.BadParameter("Ejecuta primero: python run_pipeline.py")
 
@@ -612,6 +764,11 @@ def map_route(
         console.print(f"[red]No se pudo crear el mapa:[/red] {exc}")
         raise typer.Exit(code=2) from None
     console.print(f"[green]Mapa creado:[/green] {output}")
+    if snapshot is not None:
+        console.print(
+            f"Snapshot temporal: {snapshot.feed_version} "
+            f"({reference_date})"
+        )
     console.print(f'Para abrirlo: Start-Process "{output}"')
 
 

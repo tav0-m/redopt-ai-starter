@@ -9,6 +9,10 @@ import folium
 import pandas as pd
 from folium.plugins import Fullscreen, PolyLineTextPath
 
+from redopt.processing.circularity import (
+    StopPatternGeometry,
+    measure_stop_pattern,
+)
 from redopt.processing.destinations import normalize_destination_series
 from redopt.utils import read_gtfs_csv
 from redopt.visualization.map_interface import MAP_INTERFACE_CSS
@@ -51,6 +55,14 @@ class _RoutePattern:
             self.trip_templates
             / self.direction_trip_templates
             * 100
+        )
+
+    @property
+    def geometry(self) -> StopPatternGeometry:
+        return measure_stop_pattern(
+            stop_ids=tuple(self.stops["stop_id"].astype(str)),
+            latitudes=self.stops["stop_lat"].to_numpy(dtype=float),
+            longitudes=self.stops["stop_lon"].to_numpy(dtype=float),
         )
 
 
@@ -315,12 +327,17 @@ def _terminal_marker(
     map_center_longitude: float,
 ) -> None:
     is_start = role == "Inicio"
+    is_circular_close = role == "Cierre"
     terminal_class = "start" if is_start else "end"
-    short_label = "I" if is_start else "T"
+    short_label = "I" if is_start else "C" if is_circular_close else "T"
     role_label = (
         f"Inicio S{pattern.direction_id}"
         if is_start
-        else f"Término S{pattern.direction_id}"
+        else (
+            f"Cierre circular S{pattern.direction_id}"
+            if is_circular_close
+            else f"Término S{pattern.direction_id}"
+        )
     )
     label_on_left = float(stop["stop_lon"]) > map_center_longitude
     side_class = (
@@ -362,6 +379,7 @@ def _map_panel(
 ) -> str:
     pattern_rows = []
     for pattern in patterns:
+        geometry = pattern.geometry
         start_name = html.escape(
             _clean_display_value(
                 pattern.start_stop.get("stop_name"),
@@ -379,6 +397,22 @@ def _map_panel(
             if pattern.line_style == "dashed"
             else ""
         )
+        terminal_summary = (
+            f"<span><b>Inicio de referencia:</b> {start_name}</span>"
+            f"<span><b>Cierre del circuito:</b> {end_name}</span>"
+            f"<span><b>Separación del cierre:</b> "
+            f"{geometry.terminal_distance_km * 1000:.0f} m</span>"
+            if geometry.is_circular
+            else (
+                f"<span><b>Inicio:</b> {start_name}</span>"
+                f"<span><b>Término:</b> {end_name}</span>"
+            )
+        )
+        route_type = (
+            "Circular (patrón representativo)"
+            if geometry.is_circular
+            else "Lineal"
+        )
         pattern_rows.append(
             '<div class="redopt-direction">'
             '<div class="redopt-direction-heading">'
@@ -390,14 +424,19 @@ def _map_panel(
             "viajes</span>"
             "</div>"
             '<div class="redopt-terminal-summary">'
-            f"<span><b>Inicio:</b> {start_name}</span>"
-            f"<span><b>Término:</b> {end_name}</span>"
+            f"{terminal_summary}"
+            f"<span><b>Tipo:</b> {route_type}</span>"
             f"<span><b>Destino:</b> "
             f"{html.escape(pattern.destination)}</span>"
             f"<span><b>Patrón representado:</b> "
             f"{pattern.trip_share_pct:.1f}% de los viajes del sentido</span>"
             "</div></div>"
         )
+    circular_key = (
+        '<span><i class="redopt-key-end">C</i> Cierre circular</span>'
+        if any(pattern.geometry.is_circular for pattern in patterns)
+        else '<span><i class="redopt-key-end">T</i> Término</span>'
+    )
     return (
         '<section class="redopt-map-panel" '
         'aria-label="Resumen del recorrido">'
@@ -406,7 +445,7 @@ def _map_panel(
         + "".join(pattern_rows)
         + '<div class="redopt-map-key">'
         '<span><i class="redopt-key-start">I</i> Inicio</span>'
-        '<span><i class="redopt-key-end">T</i> Término</span>'
+        f"{circular_key}"
         "</div></section>"
     )
 
@@ -705,6 +744,9 @@ def create_route_map(
         stop_layer.add_to(route_map)
 
     for pattern in patterns:
+        end_role = (
+            "Cierre" if pattern.geometry.is_circular else "Término"
+        )
         _terminal_marker(
             route_map=route_map,
             role="Inicio",
@@ -715,7 +757,7 @@ def create_route_map(
         )
         _terminal_marker(
             route_map=route_map,
-            role="Término",
+            role=end_role,
             route_id=route_id,
             pattern=pattern,
             stop=pattern.end_stop,
