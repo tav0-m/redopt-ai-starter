@@ -365,6 +365,32 @@ def test_project_status_requires_audit_for_network_exceptions(
             "overall_status": "NEEDS_EVIDENCE",
         },
     )
+    request_stem = (
+        "variant_evidence_requests_2026_04_2026_04_13_laboral"
+    )
+    (processed / f"{request_stem}.parquet").write_bytes(b"test")
+    (processed / f"{request_stem}.csv").write_text(
+        "request_id\nREQ-TEST\n",
+        encoding="utf-8",
+    )
+    _write_json(
+        reports_dir / f"{request_stem}.json",
+        {
+            "period": "2026-04",
+            "reference_date": "2026-04-13",
+            "day_type": "LABORAL",
+            "evidence_rows": 1,
+            "needs_evidence_rows": 1,
+            "request_rows": 1,
+            "open_request_rows": 1,
+            "blocked_decision_rows": 1,
+            "high_priority_requests": 1,
+            "medium_priority_requests": 0,
+            "status": "OPEN_REQUESTS",
+            "human_review_required": True,
+            "automatic_decision_allowed": False,
+        },
+    )
     override_stem = (
         "route_variant_override_proposals_"
         "2026_04_2026_04_13_laboral"
@@ -409,6 +435,7 @@ def test_project_status_requires_audit_for_network_exceptions(
                 "variant_candidates",
                 "variant_decisions",
                 "variant_evidence",
+                "variant_evidence_requests",
                 "variant_overrides",
                 "variant_override_proposals",
             )
@@ -418,5 +445,9 @@ def test_project_status_requires_audit_for_network_exceptions(
     assert audit_checks["quality.exceptions_causes"] == "PASS"
     assert (
         audit_checks["safety.variants_no_automatic_reassignment"]
+        == "PASS"
+    )
+    assert (
+        audit_checks["quality.variant_evidence_requests"]
         == "PASS"
     )

@@ -403,6 +403,31 @@ editor, tipo de fuente, URL, fecha observada, alcance temporal y afirmación que
 respalda. Las páginas de referencia no reemplazan una copia histórica del
 GTFS ni una regla técnica de códigos AFC.
 
+## variant_evidence_requests_AAAA_MM_AAAA_MM_DD_tipo_dia.parquet
+
+Cola derivada del expediente de evidencia. Agrupa bloqueadores relacionados
+para convertirlos en gestiones concretas sin duplicar solicitudes.
+
+| Campo | Uso |
+|---|---|
+| request_id | Identificador determinístico de decisión y tipo de solicitud |
+| decision_id | Decisión humana que permanece bloqueada |
+| request_type | Evidencia técnica, temporal, operacional o documental requerida |
+| blocker_codes / blocker_count | Brechas del expediente cubiertas por la solicitud |
+| request_priority | `HIGH` o `MEDIUM`, según su capacidad para desbloquear la decisión |
+| evidence_owner | Institución o equipo del que se requiere respuesta |
+| required_artifact | Documento o tabla verificable que debe obtenerse |
+| request_question | Pregunta exacta con recorrido, sentido, fecha y períodos |
+| confirmed_average_boardings_without_supply | Impacto de demanda de la decisión, no sumable entre solicitudes de la misma decisión |
+| confirmed_target_scheduled_departures | Impacto de oferta de la decisión, no sumable entre solicitudes de la misma decisión |
+| evidence_status | `OPEN` mientras el expediente mantenga el bloqueo |
+| human_review_required | Siempre `True` para solicitudes abiertas |
+| automatic_decision_allowed | Contrato de seguridad; siempre `False` |
+
+Una respuesta no se escribe directamente en este archivo derivado. Debe
+registrarse como fuente oficial, regenerar el expediente y documentar la
+decisión humana.
+
 ## route_variant_override_proposals_AAAA_MM_AAAA_MM_DD_tipo_dia.parquet
 
 Simulación de posibles overlays de homologación. Cada fila corresponde a una

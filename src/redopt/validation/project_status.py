@@ -1457,6 +1457,200 @@ def build_project_status(
             dependencies=evidence_dependencies,
             label="Reporte de evidencia",
         )
+        request_stem = (
+            f"variant_evidence_requests_{period_token}_{date_token}_"
+            f"{day_token}"
+        )
+        request_path = processed_dir / f"{request_stem}.parquet"
+        request_csv_path = processed_dir / f"{request_stem}.csv"
+        request_report_path = reports_dir / f"{request_stem}.json"
+        checks.file(
+            "processed.variant_evidence_requests",
+            "procesados",
+            request_path,
+            "cola de solicitudes de evidencia",
+        )
+        checks.file(
+            "processed.variant_evidence_requests_csv",
+            "procesados",
+            request_csv_path,
+            "CSV de solicitudes de evidencia",
+        )
+        request_report = _load_json(
+            request_report_path,
+            checks,
+            key="report.variant_evidence_requests",
+            label="reporte de solicitudes de evidencia",
+        )
+        if request_report:
+            for field, expected, key, label in (
+                (
+                    "period",
+                    selected_period,
+                    "alignment.variant_evidence_requests_period",
+                    "Período de solicitudes de evidencia",
+                ),
+                (
+                    "reference_date",
+                    selected_reference_date,
+                    "alignment.variant_evidence_requests_date",
+                    "Fecha de solicitudes de evidencia",
+                ),
+                (
+                    "day_type",
+                    selected_day_type,
+                    "alignment.variant_evidence_requests_day",
+                    "Tipo de día de solicitudes de evidencia",
+                ),
+                (
+                    "automatic_decision_allowed",
+                    "False",
+                    "safety.variant_evidence_requests_no_auto_decision",
+                    "Decisión automática desde solicitudes",
+                ),
+            ):
+                _check_exact_value(
+                    checks,
+                    key=key,
+                    category=(
+                        "seguridad"
+                        if key.startswith("safety.")
+                        else "alineación"
+                    ),
+                    report=request_report,
+                    field=field,
+                    expected=str(expected),
+                    label=label,
+                )
+            try:
+                request_evidence_rows = int(
+                    request_report.get("evidence_rows")
+                )
+                request_needs_evidence = int(
+                    request_report.get("needs_evidence_rows")
+                )
+                request_rows = int(
+                    request_report.get("request_rows")
+                )
+                open_requests = int(
+                    request_report.get("open_request_rows")
+                )
+                blocked_decisions = int(
+                    request_report.get("blocked_decision_rows")
+                )
+                high_requests = int(
+                    request_report.get("high_priority_requests")
+                )
+                medium_requests = int(
+                    request_report.get("medium_priority_requests")
+                )
+            except (TypeError, ValueError):
+                request_evidence_rows = -1
+                request_needs_evidence = -1
+                request_rows = -1
+                open_requests = -1
+                blocked_decisions = -1
+                high_requests = -1
+                medium_requests = -1
+            request_status = str(request_report.get("status", ""))
+            human_review_required = request_report.get(
+                "human_review_required"
+            )
+            requests_consistent = (
+                request_evidence_rows >= 0
+                and request_needs_evidence >= 0
+                and request_rows >= 0
+                and open_requests == request_rows
+                and blocked_decisions == request_needs_evidence
+                and high_requests >= 0
+                and medium_requests >= 0
+                and high_requests + medium_requests == request_rows
+                and human_review_required is (request_rows > 0)
+                and (
+                    (
+                        request_status == "OPEN_REQUESTS"
+                        and request_rows > 0
+                        and request_rows >= blocked_decisions
+                    )
+                    or (
+                        request_status == "NO_OPEN_REQUESTS"
+                        and request_rows == 0
+                        and blocked_decisions == 0
+                    )
+                )
+            )
+            checks.add(
+                "quality.variant_evidence_requests",
+                "gobernanza",
+                "PASS" if requests_consistent else "FAIL",
+                (
+                    "La cola cubre todas las decisiones bloqueadas y "
+                    "mantiene prioridades conciliadas."
+                    if requests_consistent
+                    else (
+                        "La cola no concilia con las decisiones que "
+                        "requieren evidencia."
+                    )
+                ),
+                actual={
+                    "status": request_status,
+                    "evidence_rows": request_evidence_rows,
+                    "needs_evidence_rows": request_needs_evidence,
+                    "request_rows": request_rows,
+                    "open_request_rows": open_requests,
+                    "blocked_decision_rows": blocked_decisions,
+                    "high_priority_requests": high_requests,
+                    "medium_priority_requests": medium_requests,
+                    "human_review_required": human_review_required,
+                },
+                expected={
+                    "open_request_rows": "request_rows",
+                    "blocked_decision_rows": "needs_evidence_rows",
+                    "priorities": "request_rows",
+                    "human_review_required": "request_rows > 0",
+                },
+            )
+            checks.add(
+                "governance.variant_evidence_requests_open",
+                "gobernanza",
+                (
+                    "FAIL"
+                    if not requests_consistent
+                    else "WARN"
+                    if open_requests > 0
+                    else "PASS"
+                ),
+                (
+                    f"Hay {open_requests} solicitudes abiertas para "
+                    f"{blocked_decisions} decisiones bloqueadas."
+                    if requests_consistent and open_requests > 0
+                    else (
+                        "No hay solicitudes de evidencia abiertas."
+                        if requests_consistent
+                        else "No se pudo validar la cola de solicitudes."
+                    )
+                ),
+                actual=open_requests,
+                expected=0,
+            )
+        request_dependencies = [
+            evidence_path,
+            evidence_report_path,
+        ]
+        _check_freshness(
+            checks,
+            key="freshness.variant_evidence_requests_data",
+            output_path=request_path,
+            dependencies=request_dependencies,
+            label="Cola de solicitudes de evidencia",
+        )
+        _check_freshness(
+            checks,
+            key="freshness.variant_evidence_requests_report",
+            output_path=request_report_path,
+            dependencies=request_dependencies,
+            label="Reporte de solicitudes de evidencia",
+        )
         override_stem = (
             f"route_variant_override_proposals_{period_token}_"
             f"{date_token}_{day_token}"

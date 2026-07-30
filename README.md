@@ -449,6 +449,8 @@ data/processed/route_variant_candidates_AAAA_MM_AAAA_MM_DD_tipo_dia.parquet
 data/processed/route_variant_candidates_AAAA_MM_AAAA_MM_DD_tipo_dia.csv
 data/processed/route_variant_evidence_AAAA_MM_AAAA_MM_DD_tipo_dia.parquet
 data/processed/route_variant_evidence_AAAA_MM_AAAA_MM_DD_tipo_dia.csv
+data/processed/variant_evidence_requests_AAAA_MM_AAAA_MM_DD_tipo_dia.parquet
+data/processed/variant_evidence_requests_AAAA_MM_AAAA_MM_DD_tipo_dia.csv
 data/processed/route_variant_override_proposals_AAAA_MM_AAAA_MM_DD_tipo_dia.parquet
 data/processed/route_variant_override_proposals_AAAA_MM_AAAA_MM_DD_tipo_dia.csv
 config/route_variant_decisions.csv
@@ -471,6 +473,7 @@ reports/network_exceptions_AAAA_MM_AAAA_MM_DD_tipo_dia.json
 reports/route_variant_candidates_AAAA_MM_AAAA_MM_DD_tipo_dia.json
 reports/route_variant_decisions_AAAA_MM_AAAA_MM_DD_tipo_dia.json
 reports/route_variant_evidence_AAAA_MM_AAAA_MM_DD_tipo_dia.json
+reports/variant_evidence_requests_AAAA_MM_AAAA_MM_DD_tipo_dia.json
 reports/route_variant_override_proposals_AAAA_MM_AAAA_MM_DD_tipo_dia.json
 reports/network_ranking_AAAA_MM_AAAA_MM_DD_tipo_dia_*.json
 reports/route_load_profile_AAAA_MM_recorrido_tipo_dia.json
@@ -678,7 +681,43 @@ reports/route_variant_evidence_AAAA_MM_AAAA_MM_DD_tipo_dia.json
 `automatic_decision_allowed=False` y nunca edita
 `config/route_variant_decisions.csv`.
 
-## 23. Simular propuestas de override
+## 23. Preparar solicitudes de evidencia
+
+Convierte cada bloqueo del expediente en una solicitud concreta y priorizada:
+
+```powershell
+python -m redopt.cli prepare-evidence-requests --period 2026-04 --reference-date 2026-04-13 --day-type LABORAL --top 20
+```
+
+Los bloqueadores relacionados se agrupan para no duplicar gestiones. Por
+ejemplo, `DISTINCT_OFFICIAL_TECHNICAL_SERVICES` y
+`DEMAND_CODES_SUPPORT_SOURCE_NOT_TARGET` generan una sola solicitud
+`TECHNICAL_SERVICE_ATTRIBUTION` por decisión. Cada solicitud contiene:
+
+- identificador determinístico y decisión bloqueada;
+- prioridad, responsable de la evidencia y artefacto requerido;
+- pregunta exacta sobre recorrido, sentido, fecha y períodos;
+- códigos bloqueadores que la originaron;
+- abordajes y salidas involucrados, sin sumarlos repetidamente entre
+  solicitudes;
+- `human_review_required=True` y
+  `automatic_decision_allowed=False`.
+
+Para abril, las cuatro decisiones bloqueadas generan ocho solicitudes: cuatro
+`HIGH` de atribución técnica DTPM/AFC y cuatro `MEDIUM` de validación de unidad
+de negocio o destino. Los resultados se guardan en:
+
+```text
+data/processed/variant_evidence_requests_AAAA_MM_AAAA_MM_DD_tipo_dia.parquet
+data/processed/variant_evidence_requests_AAAA_MM_AAAA_MM_DD_tipo_dia.csv
+reports/variant_evidence_requests_AAAA_MM_AAAA_MM_DD_tipo_dia.json
+```
+
+La cola no se usa para registrar respuestas. Una fuente recibida debe
+incorporarse al registro de fuentes, volver a auditarse y luego documentarse
+en la decisión humana correspondiente.
+
+## 24. Simular propuestas de override
 
 Genera una propuesta separada y de sólo lectura:
 
@@ -725,7 +764,7 @@ Todas las filas mantienen `proposal_only=True` y
 `automatic_application_allowed=False`. El comando no modifica
 `stage_service_crosswalk`, los KPIs ni la demanda.
 
-## 24. Criterios de éxito
+## 25. Criterios de éxito
 
 - Cero errores críticos en la validación.
 - Catálogo de recorridos generado.
@@ -742,18 +781,21 @@ Todas las filas mantienen `proposal_only=True` y
 - Variantes puntuadas sin reasignación automática de demanda.
 - Decisiones humanas versionadas, trazables y estructuralmente válidas.
 - Evidencia temporal y técnica auditada sin decisión automática.
+- Solicitudes de evidencia priorizadas y conciliadas con cada decisión
+  bloqueada.
 - Overrides simulados por período sin aplicación automática.
 - Ranking de red reproducible con filtros de calidad y confianza.
 - Perfil de carga con balance final cero y cobertura de secuencia explícita.
 - Resultados reproducibles desde cero.
 
-## 25. Siguiente etapa
+## 26. Siguiente etapa
 
 Obtener un GTFS histórico o trazado oficial vigente al 13 de abril de 2026 y
 una regla DTPM/AFC que confirme si los códigos técnicos observados deben
 atribuirse a `210v` o `506v` fuera de los horarios de las variantes `e`.
 Mientras esas fuentes no existan, conservar las cuatro decisiones como
 `PENDING` o registrar `NEEDS_EVIDENCE`, siempre con revisor, fecha y
-fundamento. Sólo una decisión sustentada podrá alimentar la simulación de
-overrides. Luego se modelarán recorridos circulares y se incorporarán
-regularidad real, velocidades, calendario y eventos.
+fundamento. La cola `variant_evidence_requests` especifica las ocho gestiones
+necesarias y su prioridad. Sólo una decisión sustentada podrá alimentar la
+simulación de overrides. Luego se modelarán recorridos circulares y se
+incorporarán regularidad real, velocidades, calendario y eventos.

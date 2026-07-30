@@ -39,6 +39,10 @@ from redopt.analysis.stage_demand import (
     compare_stage_to_reference_demand,
 )
 from redopt.config import Settings
+from redopt.governance.evidence_requests import (
+    EvidenceRequestError,
+    prepare_evidence_requests,
+)
 from redopt.governance.variant_decisions import (
     VariantDecisionError,
     prepare_variant_decisions,
@@ -2735,6 +2739,149 @@ def audit_variant_evidence_command(
     console.print(
         "[yellow]El expediente sólo recomienda una acción humana; no "
         "modifica el registro de decisiones.[/yellow]"
+    )
+
+
+@app.command("prepare-evidence-requests")
+def prepare_evidence_requests_command(
+    day_type: str = typer.Option(
+        "LABORAL",
+        "--day-type",
+        help="LABORAL, SABADO o DOMINGO.",
+    ),
+    period: str = typer.Option(
+        "2026-04",
+        "--period",
+        help="Período AAAA-MM del expediente de evidencia.",
+    ),
+    reference_date: str = typer.Option(
+        "2026-04-13",
+        "--reference-date",
+        help="Fecha AAAA-MM-DD de la evidencia auditada.",
+    ),
+    top: int = typer.Option(
+        20,
+        "--top",
+        min=1,
+        max=200,
+        help="Cantidad máxima de solicitudes mostradas.",
+    ),
+) -> None:
+    settings = _settings()
+    selected_period = period.strip()
+    try:
+        date.fromisoformat(f"{selected_period}-01")
+    except ValueError:
+        raise typer.BadParameter(
+            "--period debe usar el formato AAAA-MM."
+        ) from None
+    try:
+        selected_reference_date = date.fromisoformat(
+            reference_date.strip()
+        )
+    except ValueError:
+        raise typer.BadParameter(
+            "--reference-date debe usar el formato AAAA-MM-DD."
+        ) from None
+    selected_day_type = (
+        day_type.strip()
+        .upper()
+        .replace("Á", "A")
+        .replace("É", "E")
+        .replace("Í", "I")
+        .replace("Ó", "O")
+        .replace("Ú", "U")
+    )
+    if selected_day_type not in {"LABORAL", "SABADO", "DOMINGO"}:
+        raise typer.BadParameter(
+            "--day-type debe ser LABORAL, SABADO o DOMINGO."
+        )
+    period_token = selected_period.replace("-", "_")
+    date_token = selected_reference_date.isoformat().replace("-", "_")
+    day_token = selected_day_type.lower()
+    evidence_path = settings.processed_dir / (
+        f"route_variant_evidence_{period_token}_{date_token}_"
+        f"{day_token}.parquet"
+    )
+    try:
+        result = prepare_evidence_requests(
+            evidence_path=evidence_path,
+            processed_dir=settings.processed_dir,
+            reports_dir=settings.reports_dir,
+        )
+    except (EvidenceRequestError, OSError, ValueError) as exc:
+        console.print(
+            "[red]No se pudo preparar la cola de evidencia:[/red] "
+            f"{exc}"
+        )
+        raise typer.Exit(code=2) from None
+
+    summary = Table(
+        title=(
+            f"Solicitudes de evidencia — {result.day_type} — "
+            f"{result.period}"
+        )
+    )
+    summary.add_column("Métrica")
+    summary.add_column("Valor", justify="right")
+    summary.add_row(
+        "Decisiones que requieren evidencia",
+        f"{result.needs_evidence_rows:,}",
+    )
+    summary.add_row("Solicitudes abiertas", f"{result.open_request_rows:,}")
+    summary.add_row(
+        "Prioridad HIGH",
+        f"{result.high_priority_requests:,}",
+    )
+    summary.add_row(
+        "Prioridad MEDIUM",
+        f"{result.medium_priority_requests:,}",
+    )
+    summary.add_row(
+        "Abordajes promedio involucrados",
+        _format_number_es(
+            result.unique_impacted_average_boardings,
+            4,
+        ),
+    )
+    summary.add_row(
+        "Salidas programadas involucradas",
+        _format_number_es(
+            result.unique_impacted_scheduled_departures,
+            4,
+        ),
+    )
+    summary.add_row("Estado", result.status)
+    console.print(summary)
+
+    requests = pd.read_parquet(result.output_path).head(top)
+    if not requests.empty:
+        queue = Table(title=f"Cola priorizada — top {len(requests)}")
+        queue.add_column("Solicitud")
+        queue.add_column("Prioridad")
+        queue.add_column("Responsable")
+        queue.add_column("Fuente -> destino")
+        queue.add_column("Sentido", justify="right")
+        queue.add_column("Tipo")
+        queue.add_column("Períodos")
+        for row in requests.itertuples(index=False):
+            queue.add_row(
+                str(row.request_id),
+                str(row.request_priority),
+                str(row.evidence_owner),
+                f"{row.source_route_id} -> {row.target_route_id}",
+                str(row.direction_id),
+                str(row.request_type),
+                str(row.complementary_periods),
+            )
+        console.print(queue)
+    console.print(f"Parquet: {result.output_path}")
+    console.print(f"CSV: {result.csv_path}")
+    console.print(f"Reporte: {result.report_path}")
+    console.print(
+        "[yellow]La cola especifica qué evidencia solicitar. No cambia "
+        "decisiones, no remapea demanda y no habilita acciones "
+        "automáticas.[/yellow]"
     )
 
 
