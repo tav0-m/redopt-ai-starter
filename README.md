@@ -483,6 +483,7 @@ config/variant_evidence_sources.csv
 data/processed/route_load_profile_AAAA_MM_recorrido_tipo_dia.parquet
 data/processed/route_load_profile_AAAA_MM_recorrido_circular_tipo_dia.parquet
 data/processed/circular_load_readiness_AAAA_MM_DD_tipo_dia.parquet
+data/processed/circular_load_pilot_AAAA_MM_DD_tipo_dia.parquet
 reports/data_quality_report.json
 reports/demand_quality_report.json
 reports/demand_summary_AAAA_MM_tipo_dia.json
@@ -508,6 +509,8 @@ reports/route_load_profile_AAAA_MM_recorrido_tipo_dia.json
 reports/route_load_profile_AAAA_MM_recorrido_circular_tipo_dia.json
 reports/circular_load_readiness_AAAA_MM_DD_tipo_dia.csv
 reports/circular_load_readiness_AAAA_MM_DD_tipo_dia.json
+reports/circular_load_pilot_AAAA_MM_DD_tipo_dia.csv
+reports/circular_load_pilot_AAAA_MM_DD_tipo_dia.json
 reports/maps/*.html
 ```
 
@@ -867,7 +870,40 @@ las filas mantienen `human_review_required=True` y
 `automatic_profile_generation_allowed=False`: el ranking no crea perfiles,
 no reemplaza la línea base y no modifica demanda, oferta u homologaciones.
 
-## 27. Criterios de éxito
+## 27. Ejecutar el piloto circular
+
+Para generar explícitamente los perfiles faltantes o desactualizados de los
+cinco candidatos principales y evaluar el piloto:
+
+```powershell
+python -m redopt.cli circular-load-pilot --day-type LABORAL --period 2026-04 --reference-date 2026-04-13 --top 5 --generate
+```
+
+Sin `--generate`, el comando sólo evalúa los perfiles existentes. Usa
+`--generate --force` únicamente cuando necesites regenerarlos aun si están
+vigentes.
+
+El piloto valida por separado:
+
+- calidad del modelo: cobertura, ganancia circular, homologación, conservación,
+  sensibilidad al corte, vigencia, cargas no negativas y tramo de cierre;
+- revisión operacional: brechas de horario y carga estimada máxima por
+  período.
+
+La carga estimada se clasifica como monitoreo desde `85 %` y como revisión de
+capacidad sobre `100 %`. No es una medición observada dentro de un bus, sino
+una señal de planificación construida con OD promedio y oferta programada.
+
+En el piloto laboral quedaron técnicamente aprobados los cinco perfiles:
+C02, C03, C09, C13 y G24. C02 requiere revisión de capacidad por una carga
+estimada de `100,60 %` en `PMA`; C13 queda en monitoreo con `88,13 %` en
+`PTA1`; los otros tres permanecen bajo el umbral de monitoreo.
+
+Los resultados mantienen `human_review_required=True` y
+`automatic_network_rollout_allowed=False`. El piloto no modifica la oferta,
+no reemplaza perfiles lineales y no extiende el modelo al resto de la red.
+
+## 28. Criterios de éxito
 
 - Cero errores críticos en la validación.
 - Catálogo de recorridos generado.
@@ -894,6 +930,8 @@ no reemplaza la línea base y no modifica demanda, oferta u homologaciones.
 - Perfil circular con tramo de cierre, conservación por parada y sensibilidad
   nula al punto de corte.
 - Cartera circular priorizada con reglas de calidad y aprobación humana.
+- Piloto circular técnicamente validado y separado de la revisión de
+  capacidad operacional.
 - Resultados reproducibles desde cero.
 
 ## 27. Siguiente etapa

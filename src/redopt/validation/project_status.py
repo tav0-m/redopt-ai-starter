@@ -536,6 +536,230 @@ def _check_circular_load_readiness(
     )
 
 
+def _check_circular_load_pilot(
+    checks: _Checks,
+    *,
+    pilot_path: Path,
+    pilot_csv_path: Path,
+    pilot_report_path: Path,
+    period: str,
+    reference_date: str,
+    day_type: str,
+    dependencies: list[Path],
+) -> None:
+    data_exists = checks.file(
+        "processed.circular_load_pilot",
+        "procesados",
+        pilot_path,
+        "evaluación del piloto circular",
+        required=False,
+    )
+    csv_exists = checks.file(
+        "report.circular_load_pilot_csv",
+        "reportes",
+        pilot_csv_path,
+        "CSV del piloto circular",
+        required=False,
+    )
+    report_exists = checks.file(
+        "report.circular_load_pilot",
+        "reportes",
+        pilot_report_path,
+        "reporte del piloto circular",
+        required=False,
+    )
+    if not report_exists:
+        checks.add(
+            "model.circular_load_pilot",
+            "modelado",
+            "WARN",
+            (
+                "La cartera circular está disponible, pero falta ejecutar "
+                "circular-load-pilot."
+            ),
+        )
+        return
+    try:
+        report = json.loads(pilot_report_path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeError, json.JSONDecodeError) as exc:
+        checks.add(
+            "report.circular_load_pilot.json",
+            "reportes",
+            "FAIL",
+            f"El reporte del piloto circular no es JSON válido: {exc}",
+        )
+        return
+    if not isinstance(report, dict):
+        checks.add(
+            "report.circular_load_pilot.schema",
+            "reportes",
+            "FAIL",
+            "El reporte del piloto circular debe ser un objeto JSON.",
+        )
+        return
+
+    for field, expected, label in (
+        ("period", period, "Período del piloto circular"),
+        ("reference_date", reference_date, "Fecha del piloto circular"),
+        ("day_type", day_type, "Tipo de día del piloto circular"),
+    ):
+        _check_exact_value(
+            checks,
+            key=f"alignment.circular_load_pilot_{field}",
+            category="alineación",
+            report=report,
+            field=field,
+            expected=expected,
+            label=label,
+        )
+
+    try:
+        selected = int(report.get("selected_route_directions"))
+        validated = int(report.get("technically_validated_profiles"))
+        failures = int(report.get("technical_failures"))
+        missing = int(report.get("missing_profiles"))
+        quality_valid = (
+            selected > 0
+            and validated == selected
+            and failures == 0
+            and missing == 0
+        )
+    except (TypeError, ValueError):
+        selected = -1
+        validated = -1
+        failures = -1
+        missing = -1
+        quality_valid = False
+    checks.add(
+        "quality.circular_load_pilot",
+        "calidad",
+        "PASS" if quality_valid else "FAIL",
+        (
+            f"Los {validated}/{selected} perfiles del piloto aprobaron "
+            "la calidad técnica."
+            if quality_valid
+            else "El piloto circular contiene fallas técnicas o faltantes."
+        ),
+        actual={
+            "selected": selected,
+            "validated": validated,
+            "failures": failures,
+            "missing": missing,
+        },
+        expected={
+            "validated": selected,
+            "failures": 0,
+            "missing": 0,
+        },
+    )
+    human_review = report.get("human_review_required") is True
+    no_auto_rollout = (
+        report.get("automatic_network_rollout_allowed") is False
+    )
+    safety_valid = human_review and no_auto_rollout
+    checks.add(
+        "safety.circular_load_pilot_no_auto_rollout",
+        "seguridad",
+        "PASS" if safety_valid else "FAIL",
+        (
+            "El piloto exige revisión humana y bloquea el despliegue "
+            "automático."
+            if safety_valid
+            else "El piloto no conserva los bloqueos de despliegue."
+        ),
+        actual={
+            "human_review_required": report.get(
+                "human_review_required"
+            ),
+            "automatic_network_rollout_allowed": report.get(
+                "automatic_network_rollout_allowed"
+            ),
+        },
+        expected={
+            "human_review_required": True,
+            "automatic_network_rollout_allowed": False,
+        },
+    )
+    checks.add(
+        "model.circular_load_pilot",
+        "modelado",
+        "PASS" if quality_valid else "FAIL",
+        (
+            "El piloto circular está técnicamente validado."
+            if quality_valid
+            else "El piloto circular requiere correcciones técnicas."
+        ),
+        actual=validated,
+        expected=selected,
+    )
+
+    operational_fields = (
+        "schedule_gap_review_profiles",
+        "capacity_review_profiles",
+        "capacity_monitor_profiles",
+    )
+    try:
+        operational_counts = {
+            field: int(report.get(field, 0))
+            for field in operational_fields
+        }
+        review_total = sum(operational_counts.values())
+    except (TypeError, ValueError):
+        operational_counts = {
+            field: -1 for field in operational_fields
+        }
+        review_total = -1
+    checks.add(
+        "operations.circular_load_pilot",
+        "operación",
+        (
+            "FAIL"
+            if review_total < 0
+            else "WARN"
+            if review_total > 0
+            else "PASS"
+        ),
+        (
+            f"Piloto operacional: brechas de horario="
+            f"{operational_counts[
+                'schedule_gap_review_profiles'
+            ]}, revisiones de capacidad={operational_counts[
+                'capacity_review_profiles'
+            ]}, monitoreo={operational_counts[
+                'capacity_monitor_profiles'
+            ]}."
+            if review_total >= 0
+            else "No se pudieron leer las revisiones operacionales."
+        ),
+        actual=operational_counts,
+        expected={field: 0 for field in operational_fields},
+    )
+
+    if data_exists:
+        _check_freshness(
+            checks,
+            key="freshness.circular_load_pilot_data",
+            output_path=pilot_path,
+            dependencies=dependencies,
+            label="Evaluación del piloto circular",
+        )
+    if csv_exists:
+        _check_freshness(
+            checks,
+            key="freshness.circular_load_pilot_csv",
+            output_path=pilot_csv_path,
+            dependencies=dependencies,
+            label="CSV del piloto circular",
+        )
+    _check_freshness(
+        checks,
+        key="freshness.circular_load_pilot_report",
+        output_path=pilot_report_path,
+        dependencies=dependencies,
+        label="Reporte del piloto circular",
+    )
+
+
 def _check_network_exceptions(
     checks: _Checks,
     report: dict[str, object],
@@ -734,6 +958,16 @@ def build_project_status(
         reports_dir
         / f"circular_load_readiness_{date_token}_{day_token}.json"
     )
+    circular_pilot_path = (
+        processed_dir
+        / f"circular_load_pilot_{date_token}_{day_token}.parquet"
+    )
+    circular_pilot_csv_path = (
+        reports_dir / f"circular_load_pilot_{date_token}_{day_token}.csv"
+    )
+    circular_pilot_report_path = (
+        reports_dir / f"circular_load_pilot_{date_token}_{day_token}.json"
+    )
     for key, path, label in (
         ("processed.route_catalog", route_catalog_path, "catálogo de rutas"),
         ("processed.destinations", destinations_path, "destinos"),
@@ -907,6 +1141,20 @@ def build_project_status(
                     trip_sequence_path,
                 ],
             )
+            if circular_readiness_report_path.exists():
+                _check_circular_load_pilot(
+                    checks,
+                    pilot_path=circular_pilot_path,
+                    pilot_csv_path=circular_pilot_csv_path,
+                    pilot_report_path=circular_pilot_report_path,
+                    period=selected_period,
+                    reference_date=selected_reference_date,
+                    day_type=selected_day_type,
+                    dependencies=[
+                        circular_readiness_path,
+                        circular_readiness_report_path,
+                    ],
+                )
         else:
             checks.add(
                 "model.circular_routes_review",

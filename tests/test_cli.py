@@ -320,6 +320,18 @@ def test_audit_circular_load_readiness_is_registered() -> None:
     assert "--top" in result.stdout
 
 
+def test_circular_load_pilot_is_registered() -> None:
+    result = runner.invoke(app, ["circular-load-pilot", "--help"])
+
+    assert result.exit_code == 0
+    assert "--day-type" in result.stdout
+    assert "--period" in result.stdout
+    assert "--reference-date" in result.stdout
+    assert "--top" in result.stdout
+    assert "--generate" in result.stdout
+    assert "--force" in result.stdout
+
+
 def test_network_ranking_is_registered() -> None:
     result = runner.invoke(app, ["network-ranking", "--help"])
 

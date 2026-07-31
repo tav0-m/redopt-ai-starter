@@ -16,6 +16,10 @@ from redopt.analysis.circular_load_readiness import (
     CircularLoadReadinessError,
     audit_circular_load_readiness,
 )
+from redopt.analysis.circular_load_pilot import (
+    CircularLoadPilotError,
+    run_circular_load_pilot,
+)
 from redopt.analysis.demand import DemandSummaryError, build_demand_summary
 from redopt.analysis.network_kpis import (
     NetworkKpiError,
@@ -2247,6 +2251,174 @@ def audit_circular_load_readiness_command(
         "[yellow]Control: esta auditoría sólo recomienda candidatos. "
         "Todos requieren revisión humana y ningún perfil se genera o "
         "reemplaza automáticamente.[/yellow]"
+    )
+    console.print(f"Parquet: {result.output_path}")
+    console.print(f"CSV: {result.csv_path}")
+    console.print(f"Reporte: {result.report_path}")
+
+
+@app.command("circular-load-pilot")
+def circular_load_pilot_command(
+    day_type: str = typer.Option(
+        "LABORAL",
+        "--day-type",
+        help="LABORAL, SABADO o DOMINGO.",
+    ),
+    period: str = typer.Option(
+        "2026-04",
+        "--period",
+        help="Período AAAA-MM del Parquet OD.",
+    ),
+    reference_date: str = typer.Option(
+        "2026-04-13",
+        "--reference-date",
+        help="Fecha AAAA-MM-DD de oferta y homologación.",
+    ),
+    top: int = typer.Option(
+        5,
+        "--top",
+        min=1,
+        max=20,
+        help="Cantidad de candidatos prioritarios del piloto.",
+    ),
+    generate: bool = typer.Option(
+        False,
+        "--generate",
+        help=(
+            "Genera perfiles faltantes o desactualizados mediante una "
+            "solicitud explícita."
+        ),
+    ),
+    force: bool = typer.Option(
+        False,
+        "--force",
+        help="Regenera todos los perfiles; requiere --generate.",
+    ),
+) -> None:
+    settings = _settings()
+    try:
+        selected_reference_date = date.fromisoformat(
+            reference_date.strip()
+        )
+    except ValueError:
+        raise typer.BadParameter(
+            "--reference-date debe usar el formato AAAA-MM-DD."
+        ) from None
+    period_token = period.strip().replace("-", "_")
+    date_token = selected_reference_date.isoformat().replace("-", "_")
+    snapshot, _, network_dir = _reference_gtfs(
+        settings,
+        selected_reference_date,
+        require_network_tables=True,
+    )
+    try:
+        result = run_circular_load_pilot(
+            readiness_path=(
+                settings.processed_dir
+                / (
+                    f"circular_load_readiness_{date_token}_"
+                    f"{day_type.strip().lower()}.parquet"
+                )
+            ),
+            processed_dir=settings.processed_dir,
+            reports_dir=settings.reports_dir,
+            top_n=top,
+            generate_profiles=generate,
+            force=force,
+            expected_period=period.strip(),
+            expected_reference_date=(
+                selected_reference_date.isoformat()
+            ),
+            expected_day_type=day_type.strip().upper(),
+            od_path=(
+                settings.processed_dir
+                / f"stage_od_{period_token}.parquet"
+            ),
+            stop_crosswalk_path=(
+                settings.processed_dir
+                / f"demand_boardings_{period_token}.parquet"
+            ),
+            service_crosswalk_path=(
+                settings.processed_dir
+                / f"stage_service_crosswalk_{date_token}.parquet"
+            ),
+            supply_path=(
+                settings.processed_dir
+                / f"operational_supply_{date_token}.parquet"
+            ),
+            trip_sequence_path=(
+                network_dir / "trip_stop_sequence.parquet"
+            ),
+            route_catalog_path=network_dir / "route_catalog.csv",
+            route_circularity_path=(
+                network_dir / "route_circularity.csv"
+            ),
+            historical_gtfs_dirs=sorted(
+                path
+                for path in (settings.raw_dir / "gtfs_history").glob("*")
+                if path.is_dir()
+            ),
+        )
+    except (
+        CircularLoadPilotError,
+        LoadProfileError,
+        OSError,
+        ValueError,
+    ) as exc:
+        console.print(
+            f"[red]No se pudo evaluar el piloto circular:[/red] {exc}"
+        )
+        raise typer.Exit(code=2) from None
+
+    summary = Table(title="Piloto de perfiles de carga circulares")
+    summary.add_column("Rango", justify="right")
+    summary.add_column("Recorrido")
+    summary.add_column("Sentido")
+    summary.add_column("Calidad técnica")
+    summary.add_column("Revisión operacional")
+    summary.add_column("OD recuperados/día", justify="right")
+    summary.add_column("Período punta")
+    summary.add_column("Carga estimada", justify="right")
+    for row in result.pilot_routes:
+        peak_load = row["peak_estimated_load_factor_pct"]
+        summary.add_row(
+            str(row["pilot_rank"]),
+            str(row["route_id"]),
+            str(row["direction_id"]),
+            str(row["model_quality_status"]),
+            str(row["operational_review_status"]),
+            _format_optional_number_es(
+                row["recovered_od_trips_per_day"],
+                1,
+            ),
+            str(row["peak_period_code"] or "N/D"),
+            (
+                "N/D"
+                if peak_load is None
+                else f"{_format_number_es(peak_load, 2)}%"
+            ),
+        )
+    console.print(summary)
+    console.print(
+        f"Calidad técnica aprobada: "
+        f"{result.technically_validated_profiles}/"
+        f"{result.selected_route_directions}."
+    )
+    console.print(
+        "Brechas de horario: "
+        f"{result.schedule_gap_review_profiles}; revisión de capacidad: "
+        f"{result.capacity_review_profiles}; monitoreo: "
+        f"{result.capacity_monitor_profiles}; dentro del umbral: "
+        f"{result.within_planning_threshold_profiles}."
+    )
+    console.print(
+        f"GTFS temporal: {snapshot.feed_version} "
+        f"({snapshot.feed_start_date} a {snapshot.feed_end_date})"
+    )
+    console.print(
+        "[yellow]Las cargas son estimaciones de planificación. El piloto "
+        "requiere revisión humana y no autoriza un despliegue automático "
+        "en toda la red.[/yellow]"
     )
     console.print(f"Parquet: {result.output_path}")
     console.print(f"CSV: {result.csv_path}")

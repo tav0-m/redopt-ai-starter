@@ -352,6 +352,29 @@ def test_project_status_reconciles_circular_readiness_portfolio(
             "automatic_profile_generation_allowed": False,
         },
     )
+    pilot_stem = "circular_load_pilot_2026_04_13_laboral"
+    (processed / f"{pilot_stem}.parquet").write_bytes(b"test")
+    (reports_dir / f"{pilot_stem}.csv").write_text(
+        "route_id,model_quality_status\nB03,PASS\n",
+        encoding="utf-8",
+    )
+    _write_json(
+        reports_dir / f"{pilot_stem}.json",
+        {
+            "period": "2026-04",
+            "reference_date": "2026-04-13",
+            "day_type": "LABORAL",
+            "selected_route_directions": 1,
+            "technically_validated_profiles": 1,
+            "technical_failures": 0,
+            "missing_profiles": 0,
+            "schedule_gap_review_profiles": 0,
+            "capacity_review_profiles": 1,
+            "capacity_monitor_profiles": 0,
+            "human_review_required": True,
+            "automatic_network_rollout_allowed": False,
+        },
+    )
 
     result = build_project_status(
         project_root=workspace_tmp_path,
@@ -372,6 +395,9 @@ def test_project_status_reconciles_circular_readiness_portfolio(
         == "PASS"
     )
     assert checks["model.circular_routes_review"]["status"] == "PASS"
+    assert checks["quality.circular_load_pilot"]["status"] == "PASS"
+    assert checks["model.circular_load_pilot"]["status"] == "PASS"
+    assert checks["operations.circular_load_pilot"]["status"] == "WARN"
 
 
 def test_project_status_requires_audit_for_network_exceptions(
