@@ -409,6 +409,17 @@ Para restringirlo a un sentido:
 python -m redopt.cli route-load-profile --route 506 --direction 0 --day-type LABORAL --period 2026-04 --reference-date 2026-04-13
 ```
 
+Para un recorrido confirmado como circular:
+
+```powershell
+python -m redopt.cli route-load-profile --route B03 --direction 0 --model circular --day-type LABORAL --period 2026-04 --reference-date 2026-04-13
+```
+
+`LINEAR` sigue siendo el modelo predeterminado. El modelo `CIRCULAR` debe
+solicitarse explícitamente y sólo se ejecuta si `route_circularity.csv`
+confirma el recorrido-sentido. Su salida usa el sufijo `_circular`, por lo que
+no sobrescribe la línea base.
+
 El cálculo homologa códigos internos de parada con códigos GTFS, selecciona la
 secuencia de paradas que explica más flujo OD, reconstruye subidas, bajadas y
 pasajeros simultáneos promedio por tramo, y los divide por las salidas y plazas
@@ -420,6 +431,11 @@ resultado como diagnóstico exploratorio: suele señalar variantes, servicios
 circulares o pares cuya bajada estimada no respeta el orden de una única
 secuencia GTFS. El pipeline no fuerza esos pares a una ruta para evitar
 inventar ocupación.
+
+En un circuito, el orden modular permite que el destino aparezca antes que el
+origen en el archivo GTFS. El perfil incorpora el tramo de cierre
+última→primera, exige conservación de pasajeros en cada parada y verifica que
+la cobertura no dependa del punto donde se corta la secuencia.
 
 ## 16. Actualizar la fuente GTFS
 
@@ -465,6 +481,7 @@ data/processed/route_variant_override_proposals_AAAA_MM_AAAA_MM_DD_tipo_dia.csv
 config/route_variant_decisions.csv
 config/variant_evidence_sources.csv
 data/processed/route_load_profile_AAAA_MM_recorrido_tipo_dia.parquet
+data/processed/route_load_profile_AAAA_MM_recorrido_circular_tipo_dia.parquet
 reports/data_quality_report.json
 reports/demand_quality_report.json
 reports/demand_summary_AAAA_MM_tipo_dia.json
@@ -487,6 +504,7 @@ reports/route_variant_override_proposals_AAAA_MM_AAAA_MM_DD_tipo_dia.json
 reports/route_circularity_AAAA_MM_DD.json
 reports/network_ranking_AAAA_MM_AAAA_MM_DD_tipo_dia_*.json
 reports/route_load_profile_AAAA_MM_recorrido_tipo_dia.json
+reports/route_load_profile_AAAA_MM_recorrido_circular_tipo_dia.json
 reports/maps/*.html
 ```
 
@@ -496,6 +514,12 @@ Después de generar los artefactos, ejecuta:
 
 ```powershell
 python -m redopt.cli project-status --period 2026-04 --reference-date 2026-04-13 --day-type LABORAL --profile-route 506
+```
+
+Para validar el perfil circular de B03:
+
+```powershell
+python -m redopt.cli project-status --period 2026-04 --reference-date 2026-04-13 --day-type LABORAL --profile-route B03 --profile-model CIRCULAR
 ```
 
 El comando no vuelve a leer los CSV de etapas. Comprueba archivos, reportes,
@@ -801,6 +825,12 @@ Esta etapa sólo diagnostica compatibilidad. Los circulares quedan con
 `automatic_profile_model_change_allowed=False`; por seguridad no se fuerza un
 perfil lineal ni se modifica demanda, oferta u homologaciones.
 
+El modelo circular se activa en un comando separado y explícito. Para B03
+sentido 0 elevó la cobertura de secuencia desde `75,6327 %` hasta `100 %`,
+recuperó `1.229,9377` viajes OD diarios y obtuvo una ganancia de `24,3673`
+puntos porcentuales, error de conservación `0` y sensibilidad al punto de
+corte `0`.
+
 ## 26. Criterios de éxito
 
 - Cero errores críticos en la validación.
@@ -825,6 +855,8 @@ perfil lineal ni se modifica demanda, oferta u homologaciones.
   automáticamente.
 - Ranking de red reproducible con filtros de calidad y confianza.
 - Perfil de carga con balance final cero y cobertura de secuencia explícita.
+- Perfil circular con tramo de cierre, conservación por parada y sensibilidad
+  nula al punto de corte.
 - Resultados reproducibles desde cero.
 
 ## 27. Siguiente etapa
@@ -835,7 +867,8 @@ Mientras esas fuentes no existan, conservar las cuatro decisiones como
 `PENDING` o registrar `NEEDS_EVIDENCE`, siempre con revisor, fecha y
 fundamento. La cola `variant_evidence_requests` especifica las ocho gestiones
 necesarias y su prioridad. Sólo una decisión sustentada podrá alimentar la
-simulación de overrides. La circularidad geométrica ya está clasificada; el
-siguiente desarrollo es un perfil de carga específico para circuitos que
-respete el punto de corte de referencia y pruebe sensibilidad a ese corte.
-Después se incorporarán regularidad real, velocidades, calendario y eventos.
+simulación de overrides. La circularidad geométrica y el perfil cíclico de B03
+ya están validados. El siguiente desarrollo es ejecutar una auditoría por
+lotes sobre los 102 recorrido-sentido circulares, priorizando volumen,
+ganancia de cobertura y calidad OD antes de ampliar el modelo. Después se
+incorporarán regularidad real, velocidades, calendario y eventos.

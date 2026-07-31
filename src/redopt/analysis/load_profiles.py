@@ -10,6 +10,12 @@ import pyarrow as pa
 import pyarrow.dataset as ds
 import pyarrow.parquet as pq
 
+from redopt.analysis.cyclic_profiles import (
+    CyclicProfileError,
+    build_cyclic_flow_arrays,
+    normalise_cycle,
+    pair_position_circular,
+)
 from redopt.analysis.route_demand import (
     _available_route_text,
     _destination_lookup,
@@ -35,7 +41,15 @@ LOAD_PROFILE_SCHEMA = pa.schema(
         ("pattern_id", pa.string()),
         ("pattern_trip_templates", pa.int16()),
         ("sequence_stops", pa.int16()),
+        ("profile_model", pa.string()),
+        ("model_selection_method", pa.string()),
+        ("circularity_status", pa.string()),
+        ("closing_segment_included", pa.bool_()),
+        ("cut_stop_id", pa.string()),
         ("sequence_coverage_pct", pa.float64()),
+        ("linear_baseline_sequence_coverage_pct", pa.float64()),
+        ("coverage_gain_pct_points", pa.float64()),
+        ("cut_sensitivity_max_coverage_delta_pct", pa.float64()),
         ("period_code", pa.string()),
         ("period_order", pa.int8()),
         ("start_time", pa.string()),
@@ -67,6 +81,7 @@ class RouteLoadProfileResult:
     stop_crosswalk_path: str
     crosswalk_path: str
     supply_path: str
+    route_circularity_path: str | None
     output_path: str
     report_path: str
     period: str
@@ -74,12 +89,19 @@ class RouteLoadProfileResult:
     day_type: str
     route_id: str
     selected_direction_id: int | None
+    profile_model: str
+    model_selection_method: str
     service_dates: list[str]
     average_strict_passenger_trips: float
     average_stop_homologated_passenger_trips: float
     stop_homology_coverage_pct: float
     average_mapped_passenger_trips: float
+    linear_baseline_average_mapped_passenger_trips: float
+    average_recovered_passenger_trips: float
     sequence_coverage_pct: float
+    linear_baseline_sequence_coverage_pct: float
+    coverage_gain_pct_points: float
+    cut_sensitivity_max_coverage_delta_pct: float
     output_rows: int
     maximum_balance_error: float
     directions: list[dict[str, object]]
@@ -92,6 +114,7 @@ class _Pattern:
     stop_ids: tuple[str, ...]
     stop_names: tuple[str, ...]
     trip_templates: int
+    is_primary_reference: bool = False
 
     @property
     def pattern_id(self) -> str:
@@ -130,9 +153,145 @@ def _pair_position(
     return origin_index, destination_index
 
 
+def _as_circular_pattern(pattern: _Pattern) -> _Pattern:
+    try:
+        stop_ids, stop_names = normalise_cycle(
+            pattern.stop_ids,
+            pattern.stop_names,
+        )
+    except CyclicProfileError as exc:
+        raise LoadProfileError(str(exc)) from None
+    return _Pattern(
+        reference=pattern.reference,
+        direction_id=pattern.direction_id,
+        stop_ids=stop_ids,
+        stop_names=stop_names,
+        trip_templates=pattern.trip_templates,
+        is_primary_reference=pattern.is_primary_reference,
+    )
+
+
+def _map_pattern_pairs(
+    stop_ids: tuple[str, ...],
+    pair_flows: pd.DataFrame,
+    *,
+    circular: bool,
+) -> tuple[dict[tuple[str, str], tuple[int, int]], float]:
+    positions: dict[tuple[str, str], tuple[int, int]] = {}
+    mapped_flow = 0.0
+    position_function = (
+        pair_position_circular if circular else _pair_position
+    )
+    for row in pair_flows.itertuples(index=False):
+        key = (str(row.boarding_stop_id), str(row.alighting_stop_id))
+        position = position_function(stop_ids, *key)
+        if position is not None:
+            positions[key] = position
+            mapped_flow += float(row.expanded_passenger_trips)
+    return positions, mapped_flow
+
+
+def _circular_cut_sensitivity(
+    pattern: _Pattern,
+    pair_flows: pd.DataFrame,
+) -> float:
+    total_flow = float(pair_flows["expanded_passenger_trips"].sum())
+    stop_count = len(pattern.stop_ids)
+    cut_indices = sorted(
+        {
+            0,
+            stop_count // 4,
+            stop_count // 2,
+            stop_count * 3 // 4,
+        }
+    )
+    coverages = []
+    for cut_index in cut_indices:
+        rotated = (
+            pattern.stop_ids[cut_index:]
+            + pattern.stop_ids[:cut_index]
+        )
+        _, mapped_flow = _map_pattern_pairs(
+            rotated,
+            pair_flows,
+            circular=True,
+        )
+        coverages.append(_pct(mapped_flow, total_flow))
+    return max(coverages, default=0.0) - min(
+        coverages,
+        default=0.0,
+    )
+
+
+def _load_route_circularity(
+    path: Path,
+    route_id: str,
+) -> dict[int, dict[str, object]]:
+    if not path.exists():
+        raise LoadProfileError(
+            f"No existe la clasificación de circularidad: {path}"
+        )
+    frame = pd.read_csv(
+        path,
+        dtype={"route_id": "string", "direction_id": "Int64"},
+        encoding="utf-8-sig",
+    )
+    required = {
+        "route_id",
+        "direction_id",
+        "circularity_status",
+        "circular_trip_share_pct",
+        "load_profile_model_status",
+        "automatic_profile_model_change_allowed",
+    }
+    missing = sorted(required - set(frame.columns))
+    if missing:
+        raise LoadProfileError(
+            "Faltan columnas en la clasificación circular: "
+            + ", ".join(missing)
+        )
+    selected = frame.loc[
+        frame["route_id"].astype(str).str.casefold().eq(
+            route_id.casefold()
+        )
+    ].copy()
+    if selected.empty:
+        raise LoadProfileError(
+            f"No hay clasificación circular para {route_id}."
+        )
+    if selected["direction_id"].isna().any():
+        raise LoadProfileError(
+            f"La clasificación circular de {route_id} tiene sentidos nulos."
+        )
+    selected["direction_id"] = selected["direction_id"].astype(int)
+    if selected.duplicated("direction_id").any():
+        raise LoadProfileError(
+            f"La clasificación circular de {route_id} está duplicada."
+        )
+    unsafe = (
+        selected["automatic_profile_model_change_allowed"]
+        .fillna("")
+        .astype(str)
+        .str.strip()
+        .str.casefold()
+        .ne("false")
+    )
+    if unsafe.any():
+        raise LoadProfileError(
+            "La clasificación circular no conserva el bloqueo de "
+            "cambio automático."
+        )
+    return {
+        int(row.direction_id): row._asdict()
+        for row in selected.itertuples(index=False)
+    }
+
+
 def _patterns_from_frame(
     frame: pd.DataFrame,
     reference: str,
+    *,
+    is_primary_reference: bool = False,
 ) -> list[_Pattern]:
     if frame.empty:
         return []
@@ -185,6 +344,7 @@ def _patterns_from_frame(
             stop_ids=stop_ids,
             stop_names=stop_names,
             trip_templates=count,
+            is_primary_reference=is_primary_reference,
         )
         for (direction_id, stop_ids, stop_names), count in sequences.items()
     ]
@@ -224,7 +384,16 @@ def _current_patterns(
                 route_id.casefold()
             )
         ]
-    return _patterns_from_frame(frame, "CURRENT")
+    reference = (
+        trip_sequence_path.parent.name
+        if trip_sequence_path.parent.parent.name == "gtfs_snapshots"
+        else "CURRENT"
+    )
+    return _patterns_from_frame(
+        frame,
+        reference,
+        is_primary_reference=True,
+    )
 
 
 def _historical_patterns(
@@ -290,6 +459,8 @@ def _select_pattern(
     patterns: list[_Pattern],
     pair_flows: pd.DataFrame,
     direction_id: int,
+    *,
+    circular: bool = False,
 ) -> tuple[_Pattern, dict[tuple[str, str], tuple[int, int]], float]:
     candidates = [
         pattern
@@ -302,20 +473,22 @@ def _select_pattern(
         )
     total_flow = float(pair_flows["expanded_passenger_trips"].sum())
     scored = []
-    for pattern in candidates:
-        positions = {}
-        mapped_flow = 0.0
-        for row in pair_flows.itertuples(index=False):
-            key = (str(row.boarding_stop_id), str(row.alighting_stop_id))
-            position = _pair_position(pattern.stop_ids, *key)
-            if position is not None:
-                positions[key] = position
-                mapped_flow += float(row.expanded_passenger_trips)
+    for source_pattern in candidates:
+        pattern = (
+            _as_circular_pattern(source_pattern)
+            if circular
+            else source_pattern
+        )
+        positions, mapped_flow = _map_pattern_pairs(
+            pattern.stop_ids,
+            pair_flows,
+            circular=circular,
+        )
         scored.append(
             (
                 mapped_flow,
+                pattern.is_primary_reference,
                 pattern.trip_templates,
-                pattern.reference == "CURRENT",
                 len(pattern.stop_ids),
                 pattern,
                 positions,
@@ -323,8 +496,8 @@ def _select_pattern(
         )
     (
         mapped_flow,
+        _is_primary,
         _trip_templates,
-        _is_current,
         _stops,
         selected,
         positions,
@@ -498,6 +671,11 @@ def _build_direction_profile(
     route_id: str,
     destination: str,
     sequence_coverage_pct: float,
+    profile_model: str,
+    model_selection_method: str,
+    circularity_status: str,
+    linear_baseline_sequence_coverage_pct: float,
+    cut_sensitivity_max_coverage_delta_pct: float,
 ) -> tuple[pd.DataFrame, float, list[dict[str, object]]]:
     selected = od.copy()
     keys = list(
@@ -538,6 +716,11 @@ def _build_direction_profile(
     balance_errors = []
     peak_periods = []
     stop_count = len(pattern.stop_ids)
+    is_circular = profile_model == "CIRCULAR"
+    coverage_gain_pct_points = (
+        sequence_coverage_pct
+        - linear_baseline_sequence_coverage_pct
+    )
     for supply_row in scheduled.sort_values(
         "period_order"
     ).itertuples(index=False):
@@ -545,22 +728,55 @@ def _build_direction_profile(
             grouped["period_code"].eq(supply_row.period_code)
             & grouped["period_order"].eq(supply_row.period_order)
         ]
-        difference = [0.0] * stop_count
-        boardings = [0.0] * stop_count
-        alightings = [0.0] * stop_count
-        for flow in period_flows.itertuples(index=False):
-            value = float(flow.expanded_passenger_trips) / service_days
-            origin_index = int(flow.origin_index)
-            destination_index = int(flow.destination_index)
-            difference[origin_index] += value
-            difference[destination_index] -= value
-            boardings[origin_index] += value
-            alightings[destination_index] += value
-        load = 0.0
-        segment_loads = []
-        for segment_index in range(stop_count - 1):
-            load += difference[segment_index]
-            segment_loads.append(load)
+        period_flow_values = [
+            (
+                int(flow.origin_index),
+                int(flow.destination_index),
+                float(flow.expanded_passenger_trips) / service_days,
+            )
+            for flow in period_flows.itertuples(index=False)
+        ]
+        if is_circular:
+            try:
+                cyclic = build_cyclic_flow_arrays(
+                    stop_count,
+                    period_flow_values,
+                )
+            except CyclicProfileError as exc:
+                raise LoadProfileError(str(exc)) from None
+            boardings = list(cyclic.boardings)
+            alightings = list(cyclic.alightings)
+            segment_loads = list(cyclic.segment_loads)
+            balance_errors.append(
+                cyclic.maximum_conservation_error
+            )
+        else:
+            difference = [0.0] * stop_count
+            boardings = [0.0] * stop_count
+            alightings = [0.0] * stop_count
+            for (
+                origin_index,
+                destination_index,
+                value,
+            ) in period_flow_values:
+                difference[origin_index] += value
+                difference[destination_index] -= value
+                boardings[origin_index] += value
+                alightings[destination_index] += value
+            load = 0.0
+            segment_loads = []
+            for segment_index in range(stop_count - 1):
+                load += difference[segment_index]
+                segment_loads.append(load)
+            final_balance = load + difference[-1]
+            balance_errors.append(abs(final_balance))
+
+        for segment_index, load in enumerate(segment_loads):
+            to_index = (
+                (segment_index + 1) % stop_count
+                if is_circular
+                else segment_index + 1
+            )
             departures = float(supply_row.scheduled_departures)
             capacity = float(supply_row.scheduled_capacity_places)
             diagnostic_status = (
@@ -585,7 +801,23 @@ def _build_direction_profile(
                     "pattern_id": pattern.pattern_id,
                     "pattern_trip_templates": pattern.trip_templates,
                     "sequence_stops": stop_count,
+                    "profile_model": profile_model,
+                    "model_selection_method": model_selection_method,
+                    "circularity_status": circularity_status,
+                    "closing_segment_included": is_circular,
+                    "cut_stop_id": (
+                        pattern.stop_ids[0] if is_circular else None
+                    ),
                     "sequence_coverage_pct": sequence_coverage_pct,
+                    "linear_baseline_sequence_coverage_pct": (
+                        linear_baseline_sequence_coverage_pct
+                    ),
+                    "coverage_gain_pct_points": (
+                        coverage_gain_pct_points
+                    ),
+                    "cut_sensitivity_max_coverage_delta_pct": (
+                        cut_sensitivity_max_coverage_delta_pct
+                    ),
                     "period_code": str(supply_row.period_code),
                     "period_order": int(supply_row.period_order),
                     "start_time": str(supply_row.start_time),
@@ -593,8 +825,8 @@ def _build_direction_profile(
                     "segment_index": segment_index,
                     "from_stop_id": pattern.stop_ids[segment_index],
                     "from_stop_name": pattern.stop_names[segment_index],
-                    "to_stop_id": pattern.stop_ids[segment_index + 1],
-                    "to_stop_name": pattern.stop_names[segment_index + 1],
+                    "to_stop_id": pattern.stop_ids[to_index],
+                    "to_stop_name": pattern.stop_names[to_index],
                     "average_boardings_at_from_stop": boardings[
                         segment_index
                     ],
@@ -617,14 +849,17 @@ def _build_direction_profile(
                     "diagnostic_status": diagnostic_status,
                 }
             )
-        final_balance = load + difference[-1]
-        balance_errors.append(abs(final_balance))
         if segment_loads:
             peak_index = max(
                 range(len(segment_loads)),
                 key=segment_loads.__getitem__,
             )
             peak_load = segment_loads[peak_index]
+            peak_to_index = (
+                (peak_index + 1) % stop_count
+                if is_circular
+                else peak_index + 1
+            )
             peak_periods.append(
                 {
                     "period_code": str(supply_row.period_code),
@@ -634,8 +869,8 @@ def _build_direction_profile(
                     "peak_segment_index": peak_index,
                     "from_stop_id": pattern.stop_ids[peak_index],
                     "from_stop_name": pattern.stop_names[peak_index],
-                    "to_stop_id": pattern.stop_ids[peak_index + 1],
-                    "to_stop_name": pattern.stop_names[peak_index + 1],
+                    "to_stop_id": pattern.stop_ids[peak_to_index],
+                    "to_stop_name": pattern.stop_names[peak_to_index],
                     "average_passenger_crossings_per_day": round(
                         peak_load,
                         4,
@@ -687,11 +922,30 @@ def build_route_load_profile(
     route_query: str,
     day_type: str = "LABORAL",
     direction_id: int | None = None,
+    profile_model: str = "LINEAR",
+    route_circularity_path: Path | None = None,
     historical_gtfs_dirs: list[Path] | None = None,
 ) -> RouteLoadProfileResult:
     """Estima carga media por tramo con bajadas y una secuencia GTFS."""
     if direction_id not in {None, 0, 1}:
         raise LoadProfileError("direction_id debe ser 0 o 1.")
+    selected_profile_model = _normalise_token(profile_model)
+    if selected_profile_model not in {"LINEAR", "CIRCULAR"}:
+        raise LoadProfileError(
+            "profile_model debe ser LINEAR o CIRCULAR."
+        )
+    if (
+        selected_profile_model == "CIRCULAR"
+        and route_circularity_path is None
+    ):
+        raise LoadProfileError(
+            "El modelo CIRCULAR requiere route_circularity_path."
+        )
+    model_selection_method = (
+        "EXPLICIT_CIRCULAR"
+        if selected_profile_model == "CIRCULAR"
+        else "DEFAULT_SAFE_LINEAR"
+    )
     for path, label in (
         (od_path, "Parquet OD"),
         (stop_crosswalk_path, "homologación de paradas"),
@@ -711,6 +965,11 @@ def build_route_load_profile(
         crosswalk_path,
         route_query,
         direction_id,
+    )
+    circularity_by_direction = (
+        _load_route_circularity(route_circularity_path, route_id)
+        if route_circularity_path is not None
+        else {}
     )
     code_mapping = mapping[
         ["technical_service_code", "direction_id", "mapping_method"]
@@ -786,6 +1045,8 @@ def build_route_load_profile(
     maximum_balance_error = 0.0
     strict_total = strict_total_before_stop_mapping
     mapped_total = 0.0
+    linear_baseline_mapped_total = 0.0
+    cut_sensitivities = []
     for current_direction, direction_od in od.groupby(
         "direction_id",
         sort=True,
@@ -798,10 +1059,51 @@ def build_route_load_profile(
             )["expanded_passenger_trips"]
             .sum()
         )
+        circularity = circularity_by_direction.get(
+            current_direction,
+            {},
+        )
+        circularity_status = str(
+            circularity.get("circularity_status", "NOT_EVALUATED")
+        )
+        if (
+            selected_profile_model == "CIRCULAR"
+            and circularity_status != "CONFIRMED_CIRCULAR"
+        ):
+            raise LoadProfileError(
+                f"El recorrido {route_id} sentido {current_direction} "
+                "no está confirmado como circular."
+            )
         pattern, positions, coverage_pct = _select_pattern(
             patterns,
             pair_flows,
             current_direction,
+            circular=selected_profile_model == "CIRCULAR",
+        )
+        if selected_profile_model == "CIRCULAR":
+            (
+                _linear_pattern,
+                _linear_positions,
+                linear_coverage_pct,
+            ) = _select_pattern(
+                patterns,
+                pair_flows,
+                current_direction,
+                circular=False,
+            )
+            cut_sensitivity_pct = _circular_cut_sensitivity(
+                pattern,
+                pair_flows,
+            )
+        else:
+            linear_coverage_pct = coverage_pct
+            cut_sensitivity_pct = 0.0
+        cut_sensitivities.append(cut_sensitivity_pct)
+        direction_flow_total = float(
+            direction_od["expanded_passenger_trips"].sum()
+        )
+        linear_baseline_mapped_total += (
+            direction_flow_total * linear_coverage_pct / 100
         )
         mapped_mask = [
             (
@@ -837,6 +1139,15 @@ def build_route_load_profile(
             route_id=route_id,
             destination=destinations.get(current_direction, "N/D"),
             sequence_coverage_pct=coverage_pct,
+            profile_model=selected_profile_model,
+            model_selection_method=model_selection_method,
+            circularity_status=circularity_status,
+            linear_baseline_sequence_coverage_pct=(
+                linear_coverage_pct
+            ),
+            cut_sensitivity_max_coverage_delta_pct=(
+                cut_sensitivity_pct
+            ),
         )
         profile_frames.append(profile)
         maximum_balance_error = max(
@@ -854,6 +1165,30 @@ def build_route_load_profile(
                 "pattern_id": pattern.pattern_id,
                 "pattern_trip_templates": pattern.trip_templates,
                 "sequence_stops": len(pattern.stop_ids),
+                "profile_model": selected_profile_model,
+                "model_selection_method": model_selection_method,
+                "circularity_status": circularity_status,
+                "circular_trip_share_pct": (
+                    None
+                    if not circularity
+                    else round(
+                        float(
+                            circularity.get(
+                                "circular_trip_share_pct",
+                                0.0,
+                            )
+                        ),
+                        4,
+                    )
+                ),
+                "closing_segment_included": (
+                    selected_profile_model == "CIRCULAR"
+                ),
+                "cut_stop_id": (
+                    pattern.stop_ids[0]
+                    if selected_profile_model == "CIRCULAR"
+                    else None
+                ),
                 "strict_average_passenger_trips": round(
                     float(
                         direction_od["expanded_passenger_trips"].sum()
@@ -865,7 +1200,38 @@ def build_route_load_profile(
                     direction_mapped_total / number_of_days,
                     4,
                 ),
+                "linear_baseline_mapped_average_passenger_trips": (
+                    round(
+                        direction_flow_total
+                        * linear_coverage_pct
+                        / 100
+                        / number_of_days,
+                        4,
+                    )
+                ),
+                "recovered_average_passenger_trips": round(
+                    (
+                        direction_mapped_total
+                        - direction_flow_total
+                        * linear_coverage_pct
+                        / 100
+                    )
+                    / number_of_days,
+                    4,
+                ),
                 "sequence_coverage_pct": round(coverage_pct, 4),
+                "linear_baseline_sequence_coverage_pct": round(
+                    linear_coverage_pct,
+                    4,
+                ),
+                "coverage_gain_pct_points": round(
+                    coverage_pct - linear_coverage_pct,
+                    4,
+                ),
+                "cut_sensitivity_max_coverage_delta_pct": round(
+                    cut_sensitivity_pct,
+                    10,
+                ),
                 "peak_periods": peak_periods,
             }
         )
@@ -874,6 +1240,9 @@ def build_route_load_profile(
     output = pd.concat(profile_frames, ignore_index=True)
     for column in (
         "sequence_coverage_pct",
+        "linear_baseline_sequence_coverage_pct",
+        "coverage_gain_pct_points",
+        "cut_sensitivity_max_coverage_delta_pct",
         "average_boardings_at_from_stop",
         "average_alightings_at_from_stop",
         "average_passenger_crossings_per_day",
@@ -890,20 +1259,25 @@ def build_route_load_profile(
     direction_token = (
         f"_sentido_{direction_id}" if direction_id is not None else ""
     )
+    model_token = (
+        "_circular" if selected_profile_model == "CIRCULAR" else ""
+    )
     route_token = _safe_report_token(route_id)
     day_token = selected_day_type.lower()
     output_path = (
         processed_dir
         / (
             f"route_load_profile_{period.replace('-', '_')}_"
-            f"{route_token}{direction_token}_{day_token}.parquet"
+            f"{route_token}{direction_token}{model_token}_"
+            f"{day_token}.parquet"
         )
     )
     report_path = (
         reports_dir
         / (
             f"route_load_profile_{period.replace('-', '_')}_"
-            f"{route_token}{direction_token}_{day_token}.json"
+            f"{route_token}{direction_token}{model_token}_"
+            f"{day_token}.json"
         )
     )
     pq.write_table(
@@ -921,6 +1295,11 @@ def build_route_load_profile(
         stop_crosswalk_path=str(stop_crosswalk_path),
         crosswalk_path=str(crosswalk_path),
         supply_path=str(supply_path),
+        route_circularity_path=(
+            None
+            if route_circularity_path is None
+            else str(route_circularity_path)
+        ),
         output_path=str(output_path),
         report_path=str(report_path),
         period=period,
@@ -928,6 +1307,8 @@ def build_route_load_profile(
         day_type=selected_day_type,
         route_id=route_id,
         selected_direction_id=direction_id,
+        profile_model=selected_profile_model,
+        model_selection_method=model_selection_method,
         service_dates=service_dates,
         average_strict_passenger_trips=round(
             strict_total / number_of_days,
@@ -945,9 +1326,34 @@ def build_route_load_profile(
             mapped_total / number_of_days,
             4,
         ),
+        linear_baseline_average_mapped_passenger_trips=round(
+            linear_baseline_mapped_total / number_of_days,
+            4,
+        ),
+        average_recovered_passenger_trips=round(
+            (
+                mapped_total
+                - linear_baseline_mapped_total
+            )
+            / number_of_days,
+            4,
+        ),
         sequence_coverage_pct=round(
             _pct(mapped_total, strict_total),
             4,
+        ),
+        linear_baseline_sequence_coverage_pct=round(
+            _pct(linear_baseline_mapped_total, strict_total),
+            4,
+        ),
+        coverage_gain_pct_points=round(
+            _pct(mapped_total, strict_total)
+            - _pct(linear_baseline_mapped_total, strict_total),
+            4,
+        ),
+        cut_sensitivity_max_coverage_delta_pct=round(
+            max(cut_sensitivities, default=0.0),
+            10,
         ),
         output_rows=int(len(output)),
         maximum_balance_error=round(maximum_balance_error, 10),

@@ -206,6 +206,7 @@ def test_project_status_warns_for_low_route_sequence_coverage(
         reports_dir / "route_load_profile_2026_04_B03_laboral.json",
         {
             "route_id": "B03",
+            "profile_model": "LINEAR",
             "stop_homology_coverage_pct": 100.0,
             "sequence_coverage_pct": 75.6,
             "maximum_balance_error": 0.0,
@@ -235,6 +236,83 @@ def test_project_status_warns_for_low_route_sequence_coverage(
     )
     assert sequence_check["status"] == "WARN"
     assert result.failed_checks == 0
+
+
+def test_project_status_validates_explicit_circular_profile(
+    workspace_tmp_path: Path,
+) -> None:
+    data_dir, reports_dir = _write_healthy_project(
+        workspace_tmp_path
+    )
+    processed = data_dir / "processed"
+    (processed / "route_circularity.csv").write_text(
+        (
+            "route_id,direction_id,scheduled_trip_templates,"
+            "circular_trip_templates,circularity_status,"
+            "load_profile_model_status,"
+            "automatic_profile_model_change_allowed\n"
+            "B03,0,25,25,CONFIRMED_CIRCULAR,"
+            "CIRCULAR_REVIEW_REQUIRED,False\n"
+        ),
+        encoding="utf-8",
+    )
+    (
+        processed
+        / "route_load_profile_2026_04_B03_circular_laboral.parquet"
+    ).write_bytes(b"test")
+    _write_json(
+        reports_dir
+        / "route_load_profile_2026_04_B03_circular_laboral.json",
+        {
+            "route_id": "B03",
+            "profile_model": "CIRCULAR",
+            "model_selection_method": "EXPLICIT_CIRCULAR",
+            "stop_homology_coverage_pct": 100.0,
+            "sequence_coverage_pct": 100.0,
+            "maximum_balance_error": 0.0,
+            "cut_sensitivity_max_coverage_delta_pct": 0.0,
+            "coverage_gain_pct_points": 24.3673,
+            "directions": [
+                {
+                    "direction_id": 0,
+                    "profile_model": "CIRCULAR",
+                    "circularity_status": "CONFIRMED_CIRCULAR",
+                    "closing_segment_included": True,
+                }
+            ],
+        },
+    )
+    maps_dir = reports_dir / "maps"
+    maps_dir.mkdir()
+    (maps_dir / "route_B03_direction_0.html").write_text(
+        "map",
+        encoding="utf-8",
+    )
+
+    result = build_project_status(
+        project_root=workspace_tmp_path,
+        data_dir=data_dir,
+        reports_dir=reports_dir,
+        period="2026-04",
+        reference_date="2026-04-13",
+        day_type="LABORAL",
+        profile_route="B03",
+        profile_model="CIRCULAR",
+    )
+
+    assert result.failed_checks == 0
+    assert result.profile_model == "CIRCULAR"
+    checks = {check["key"]: check for check in result.checks}
+    assert checks["alignment.profile_model"]["status"] == "PASS"
+    assert (
+        checks["quality.circular_cut_sensitivity"]["status"]
+        == "PASS"
+    )
+    assert checks["quality.circular_profile_gain"]["status"] == "PASS"
+    assert (
+        checks["safety.circular_profile_explicit"]["status"]
+        == "PASS"
+    )
 
 
 def test_project_status_requires_audit_for_network_exceptions(

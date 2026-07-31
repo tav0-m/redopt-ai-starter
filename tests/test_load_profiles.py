@@ -6,7 +6,11 @@ from pathlib import Path
 import pandas as pd
 import pytest
 
-from redopt.analysis.load_profiles import build_route_load_profile
+from redopt.analysis.load_profiles import (
+    _Pattern,
+    _select_pattern,
+    build_route_load_profile,
+)
 
 
 def _write_inputs(
@@ -131,6 +135,69 @@ def _write_inputs(
     )
 
 
+def _write_circularity(
+    path: Path,
+    *,
+    status: str = "CONFIRMED_CIRCULAR",
+) -> Path:
+    output = path / "route_circularity.csv"
+    pd.DataFrame(
+        [
+            {
+                "route_id": "100",
+                "direction_id": 0,
+                "circularity_status": status,
+                "circular_trip_share_pct": (
+                    100.0 if status == "CONFIRMED_CIRCULAR" else 0.0
+                ),
+                "load_profile_model_status": (
+                    "CIRCULAR_REVIEW_REQUIRED"
+                    if status == "CONFIRMED_CIRCULAR"
+                    else "LINEAR_MODEL_SUPPORTED"
+                ),
+                "automatic_profile_model_change_allowed": False,
+            }
+        ]
+    ).to_csv(output, index=False)
+    return output
+
+
+def test_pattern_selection_prioritises_temporal_snapshot_on_tie() -> None:
+    pair_flows = pd.DataFrame(
+        [
+            {
+                "boarding_stop_id": "P1",
+                "alighting_stop_id": "P3",
+                "expanded_passenger_trips": 100.0,
+            }
+        ]
+    )
+    primary = _Pattern(
+        reference="2026-03-21",
+        direction_id=0,
+        stop_ids=("P1", "P2", "P3"),
+        stop_names=("P1", "P2", "P3"),
+        trip_templates=1,
+        is_primary_reference=True,
+    )
+    historical = _Pattern(
+        reference="2025-12-06",
+        direction_id=0,
+        stop_ids=("P1", "P2", "P3"),
+        stop_names=("P1", "P2", "P3"),
+        trip_templates=2,
+    )
+
+    selected, _, coverage = _select_pattern(
+        [historical, primary],
+        pair_flows,
+        0,
+    )
+
+    assert selected.reference == "2026-03-21"
+    assert coverage == 100.0
+
+
 def test_build_route_load_profile_reconstructs_segment_load(
     workspace_tmp_path: Path,
 ) -> None:
@@ -159,7 +226,11 @@ def test_build_route_load_profile_reconstructs_segment_load(
     assert result.average_mapped_passenger_trips == 100.0
     assert result.sequence_coverage_pct == 100.0
     assert result.maximum_balance_error == 0.0
+    assert result.profile_model == "LINEAR"
+    assert result.model_selection_method == "DEFAULT_SAFE_LINEAR"
+    assert result.coverage_gain_pct_points == 0.0
     assert result.output_rows == 2
+    assert "_circular_" not in Path(result.output_path).name
 
     profile = pd.read_parquet(result.output_path).sort_values(
         "segment_index"
@@ -240,3 +311,106 @@ def test_build_route_load_profile_reports_each_mapping_coverage(
     assert result.average_mapped_passenger_trips == 100.0
     assert result.sequence_coverage_pct == pytest.approx(66.6667)
     assert result.maximum_balance_error == 0.0
+
+
+def test_circular_profile_recovers_pairs_across_sequence_cut(
+    workspace_tmp_path: Path,
+) -> None:
+    od, stop_crosswalk, crosswalk, supply, sequence, catalog = _write_inputs(
+        workspace_tmp_path
+    )
+    od_frame = pd.read_parquet(od)
+    od_frame = pd.concat(
+        [
+            od_frame,
+            pd.DataFrame(
+                [
+                    {
+                        "service_date": "2026-04-13",
+                        "day_type": "LABORAL",
+                        "technical_service_code": "T100 00I",
+                        "boarding_stop_id": "P3",
+                        "alighting_stop_id": "P1",
+                        "boarding_half_hour_index": 14,
+                        "observed_stage_records": 50,
+                        "expanded_passenger_trips": 50.0,
+                    }
+                ]
+            ),
+        ],
+        ignore_index=True,
+    )
+    od_frame.to_parquet(od, index=False)
+
+    result = build_route_load_profile(
+        od_path=od,
+        stop_crosswalk_path=stop_crosswalk,
+        crosswalk_path=crosswalk,
+        supply_path=supply,
+        trip_sequence_path=sequence,
+        route_catalog_path=catalog,
+        processed_dir=workspace_tmp_path / "processed",
+        reports_dir=workspace_tmp_path / "reports",
+        route_query="100",
+        profile_model="circular",
+        route_circularity_path=_write_circularity(
+            workspace_tmp_path
+        ),
+    )
+
+    assert result.profile_model == "CIRCULAR"
+    assert result.model_selection_method == "EXPLICIT_CIRCULAR"
+    assert result.average_strict_passenger_trips == 125.0
+    assert result.average_mapped_passenger_trips == 125.0
+    assert result.sequence_coverage_pct == 100.0
+    assert result.linear_baseline_sequence_coverage_pct == 80.0
+    assert result.coverage_gain_pct_points == 20.0
+    assert (
+        result.linear_baseline_average_mapped_passenger_trips
+        == 100.0
+    )
+    assert result.average_recovered_passenger_trips == 25.0
+    assert result.cut_sensitivity_max_coverage_delta_pct == 0.0
+    assert result.maximum_balance_error == 0.0
+    assert result.output_rows == 3
+    assert "_circular_" in Path(result.output_path).name
+
+    profile = pd.read_parquet(result.output_path).sort_values(
+        "segment_index"
+    )
+    closing = profile.iloc[-1]
+    assert profile["profile_model"].eq("CIRCULAR").all()
+    assert profile["closing_segment_included"].all()
+    assert closing["from_stop_id"] == "P3"
+    assert closing["to_stop_id"] == "P1"
+    assert closing["average_passenger_crossings_per_day"] == 25.0
+    assert closing["average_boardings_at_from_stop"] == 25.0
+
+
+def test_circular_profile_requires_confirmed_classification(
+    workspace_tmp_path: Path,
+) -> None:
+    od, stop_crosswalk, crosswalk, supply, sequence, catalog = _write_inputs(
+        workspace_tmp_path
+    )
+
+    with pytest.raises(
+        ValueError,
+        match="no está confirmado como circular",
+    ):
+        build_route_load_profile(
+            od_path=od,
+            stop_crosswalk_path=stop_crosswalk,
+            crosswalk_path=crosswalk,
+            supply_path=supply,
+            trip_sequence_path=sequence,
+            route_catalog_path=catalog,
+            processed_dir=workspace_tmp_path / "processed",
+            reports_dir=workspace_tmp_path / "reports",
+            route_query="100",
+            profile_model="circular",
+            route_circularity_path=_write_circularity(
+                workspace_tmp_path,
+                status="NON_CIRCULAR",
+            ),
+        )

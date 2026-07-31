@@ -268,6 +268,11 @@ def project_status(
             "validarán, por ejemplo 506."
         ),
     ),
+    profile_model: str = typer.Option(
+        "LINEAR",
+        "--profile-model",
+        help="Modelo de perfil que se validará: LINEAR o CIRCULAR.",
+    ),
 ) -> None:
     settings = _settings()
     try:
@@ -279,6 +284,7 @@ def project_status(
             reference_date=reference_date,
             day_type=day_type,
             profile_route=profile_route,
+            profile_model=profile_model,
         )
     except (ProjectStatusError, OSError, ValueError) as exc:
         console.print(
@@ -1900,6 +1906,14 @@ def route_load_profile(
         "--reference-date",
         help="Fecha AAAA-MM-DD de oferta y homologación.",
     ),
+    model: str = typer.Option(
+        "linear",
+        "--model",
+        help=(
+            "LINEAR (predeterminado seguro) o CIRCULAR "
+            "(selección explícita)."
+        ),
+    ),
 ) -> None:
     settings = _settings()
     try:
@@ -1943,6 +1957,10 @@ def route_load_profile(
             route_query=route,
             day_type=day_type,
             direction_id=direction,
+            profile_model=model,
+            route_circularity_path=(
+                network_dir / "route_circularity.csv"
+            ),
             historical_gtfs_dirs=sorted(
                 path
                 for path in (settings.raw_dir / "gtfs_history").glob("*")
@@ -1962,6 +1980,7 @@ def route_load_profile(
         )
     )
     summary.add_column("Sentido")
+    summary.add_column("Modelo")
     summary.add_column("Destino")
     summary.add_column("GTFS")
     summary.add_column("Paradas", justify="right")
@@ -1971,6 +1990,7 @@ def route_load_profile(
     for row in result.directions:
         summary.add_row(
             str(row["direction_id"]),
+            str(row["profile_model"]),
             str(row["destination"]),
             str(row["gtfs_reference"]),
             str(row["sequence_stops"]),
@@ -1993,6 +2013,36 @@ def route_load_profile(
         "Cobertura de homologación de paradas: "
         f"{_format_number_es(result.stop_homology_coverage_pct, 2)}%"
     )
+    if result.profile_model == "CIRCULAR":
+        console.print(
+            "Comparación con modelo lineal: "
+            f"{_format_number_es(
+                result.linear_baseline_sequence_coverage_pct,
+                2,
+            )}% -> "
+            f"{_format_number_es(result.sequence_coverage_pct, 2)}% "
+            "(ganancia "
+            f"{_format_number_es(result.coverage_gain_pct_points, 2)} pp)."
+        )
+        console.print(
+            "Viajes OD recuperados por día: "
+            f"{_format_number_es(
+                result.average_recovered_passenger_trips,
+                2,
+            )}."
+        )
+        console.print(
+            "Sensibilidad máxima al punto de corte: "
+            f"{_format_number_es(
+                result.cut_sensitivity_max_coverage_delta_pct,
+                10,
+            )} pp."
+        )
+        console.print(
+            "[yellow]El modelo circular fue solicitado explícitamente; "
+            "no reemplaza el perfil lineal ni habilita cambios "
+            "automáticos.[/yellow]"
+        )
     if result.sequence_coverage_pct < 90.0:
         console.print(
             "[yellow]Advertencia de calidad: sólo "

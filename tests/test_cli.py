@@ -145,6 +145,7 @@ def test_project_status_is_registered() -> None:
     assert "--reference-date" in result.stdout
     assert "--day-type" in result.stdout
     assert "--profile-route" in result.stdout
+    assert "--profile-model" in result.stdout
 
 
 def test_audit_network_exceptions_is_registered() -> None:
@@ -303,6 +304,7 @@ def test_route_load_profile_is_registered() -> None:
     assert "--direction" in result.stdout
     assert "--day-type" in result.stdout
     assert "--reference-date" in result.stdout
+    assert "--model" in result.stdout
 
 
 def test_network_ranking_is_registered() -> None:

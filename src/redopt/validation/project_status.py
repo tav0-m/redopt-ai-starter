@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import csv
 import json
+import math
 import re
 from dataclasses import asdict, dataclass
 from datetime import UTC, date, datetime
@@ -23,7 +24,9 @@ MIN_ACTIVE_GTFS_DIRECTION_COVERAGE_PCT = 98.0
 MIN_STOP_HOMOLOGY_COVERAGE_PCT = 98.0
 MIN_SEQUENCE_COVERAGE_PCT = 90.0
 MAX_BALANCE_ERROR = 1e-9
+MAX_CIRCULAR_CUT_SENSITIVITY_PCT = 1e-9
 VALID_DAY_TYPES = {"LABORAL", "SABADO", "DOMINGO"}
+VALID_PROFILE_MODELS = {"LINEAR", "CIRCULAR"}
 
 
 class ProjectStatusError(ValueError):
@@ -48,6 +51,7 @@ class ProjectStatusResult:
     reference_date: str
     day_type: str
     profile_route: str | None
+    profile_model: str
     overall_status: str
     passed_checks: int
     warning_checks: int
@@ -365,6 +369,7 @@ def build_project_status(
     reference_date: str,
     day_type: str,
     profile_route: str | None = None,
+    profile_model: str = "LINEAR",
 ) -> ProjectStatusResult:
     """Construye un control integral sin reprocesar las fuentes pesadas."""
     if not re.fullmatch(r"\d{4}-\d{2}", period.strip()):
@@ -379,6 +384,11 @@ def build_project_status(
     if selected_day_type not in VALID_DAY_TYPES:
         raise ProjectStatusError(
             "day_type debe ser LABORAL, SABADO o DOMINGO."
+        )
+    selected_profile_model = profile_model.strip().upper()
+    if selected_profile_model not in VALID_PROFILE_MODELS:
+        raise ProjectStatusError(
+            "profile_model debe ser LINEAR o CIRCULAR."
         )
 
     selected_period = period.strip()
@@ -520,6 +530,7 @@ def build_project_status(
     ):
         checks.file(key, "procesados", path, label)
 
+    circular_rows: list[dict[str, str]] = []
     if route_circularity_path.exists():
         circular_required = {
             "route_id",
@@ -1977,18 +1988,23 @@ def build_project_status(
     )
     if selected_profile_route:
         route_token = _safe_token(selected_profile_route)
+        profile_model_token = (
+            "circular_"
+            if selected_profile_model == "CIRCULAR"
+            else ""
+        )
         profile_path = (
             processed_dir
             / (
                 f"route_load_profile_{period_token}_{route_token}_"
-                f"{day_token}.parquet"
+                f"{profile_model_token}{day_token}.parquet"
             )
         )
         profile_report_path = (
             reports_dir
             / (
                 f"route_load_profile_{period_token}_{route_token}_"
-                f"{day_token}.json"
+                f"{profile_model_token}{day_token}.json"
             )
         )
         checks.file(
@@ -2012,6 +2028,15 @@ def build_project_status(
                 field="route_id",
                 expected=selected_profile_route,
                 label="Recorrido del perfil",
+            )
+            _check_exact_value(
+                checks,
+                key="alignment.profile_model",
+                category="alineación",
+                report=profile_report,
+                field="profile_model",
+                expected=selected_profile_model,
+                label="Modelo del perfil",
             )
             checks.metric_minimum(
                 "quality.stop_homology",
@@ -2038,17 +2063,131 @@ def build_project_status(
                 "Error de balance del perfil",
                 MAX_BALANCE_ERROR,
             )
+            if selected_profile_model == "CIRCULAR":
+                checks.metric_maximum(
+                    "quality.circular_cut_sensitivity",
+                    "calidad",
+                    profile_report,
+                    "cut_sensitivity_max_coverage_delta_pct",
+                    "Sensibilidad del perfil al punto de corte",
+                    MAX_CIRCULAR_CUT_SENSITIVITY_PCT,
+                )
+                try:
+                    coverage_gain = float(
+                        profile_report.get(
+                            "coverage_gain_pct_points"
+                        )
+                    )
+                except (TypeError, ValueError):
+                    coverage_gain = float("nan")
+                gain_valid = math.isfinite(coverage_gain)
+                checks.add(
+                    "quality.circular_profile_gain",
+                    "calidad",
+                    (
+                        "FAIL"
+                        if not gain_valid or coverage_gain < 0
+                        else "PASS"
+                        if coverage_gain > 0
+                        else "WARN"
+                    ),
+                    (
+                        f"El modelo circular mejora la cobertura en "
+                        f"{coverage_gain:.4f} puntos porcentuales."
+                        if gain_valid and coverage_gain > 0
+                        else (
+                            "El modelo circular conserva la cobertura "
+                            "lineal, sin mejora."
+                            if gain_valid and coverage_gain == 0
+                            else "La ganancia de cobertura es inválida."
+                        )
+                    ),
+                    actual=(
+                        coverage_gain if gain_valid else None
+                    ),
+                    expected=">= 0",
+                )
+                directions = profile_report.get("directions", [])
+                confirmed_inventory_keys = {
+                    (
+                        str(row.get("route_id", ""))
+                        .strip()
+                        .casefold(),
+                        str(row.get("direction_id", "")).strip(),
+                    )
+                    for row in circular_rows
+                    if str(
+                        row.get("circularity_status", "")
+                    ).strip()
+                    == "CONFIRMED_CIRCULAR"
+                }
+                circular_directions_valid = (
+                    isinstance(directions, list)
+                    and bool(directions)
+                    and all(
+                        isinstance(row, dict)
+                        and (
+                            selected_profile_route.casefold(),
+                            str(row.get("direction_id", "")).strip(),
+                        )
+                        in confirmed_inventory_keys
+                        and row.get("profile_model") == "CIRCULAR"
+                        and row.get("circularity_status")
+                        == "CONFIRMED_CIRCULAR"
+                        and row.get("closing_segment_included") is True
+                        for row in directions
+                    )
+                )
+                checks.add(
+                    "safety.circular_profile_explicit",
+                    "seguridad",
+                    (
+                        "PASS"
+                        if circular_directions_valid
+                        and profile_report.get(
+                            "model_selection_method"
+                        )
+                        == "EXPLICIT_CIRCULAR"
+                        else "FAIL"
+                    ),
+                    (
+                        "El perfil circular fue solicitado explícitamente "
+                        "e incluye el tramo de cierre."
+                        if circular_directions_valid
+                        and profile_report.get(
+                            "model_selection_method"
+                        )
+                        == "EXPLICIT_CIRCULAR"
+                        else (
+                            "El perfil circular no conserva sus controles "
+                            "de selección y cierre."
+                        )
+                    ),
+                    actual={
+                        "model_selection_method": profile_report.get(
+                            "model_selection_method"
+                        ),
+                        "directions_valid": circular_directions_valid,
+                    },
+                    expected={
+                        "model_selection_method": "EXPLICIT_CIRCULAR",
+                        "directions_valid": True,
+                    },
+                )
+        profile_dependencies = [
+            od_path,
+            demand_path,
+            crosswalk_path,
+            supply_path,
+            trip_sequence_path,
+        ]
+        if selected_profile_model == "CIRCULAR":
+            profile_dependencies.append(route_circularity_path)
         _check_freshness(
             checks,
             key="freshness.profile",
             output_path=profile_path,
-            dependencies=[
-                od_path,
-                demand_path,
-                crosswalk_path,
-                supply_path,
-                trip_sequence_path,
-            ],
+            dependencies=profile_dependencies,
             label=f"Perfil de carga {selected_profile_route}",
         )
         map_candidates = sorted(
@@ -2127,6 +2266,7 @@ def build_project_status(
         reference_date=selected_reference_date,
         day_type=selected_day_type,
         profile_route=selected_profile_route,
+        profile_model=selected_profile_model,
         overall_status=overall_status,
         passed_checks=counts["PASS"],
         warning_checks=counts["WARN"],

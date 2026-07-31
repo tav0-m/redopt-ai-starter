@@ -319,7 +319,15 @@ una secuencia GTFS representativa.
 | service_days | Fechas de demanda usadas en el promedio |
 | gtfs_reference / pattern_id | Fuente y huella de la secuencia seleccionada |
 | pattern_trip_templates / sequence_stops | Soporte programado y largo del patrón |
-| sequence_coverage_pct | Demanda OD homologada cuyo origen precede al destino |
+| profile_model | `LINEAR` o `CIRCULAR` |
+| model_selection_method | `DEFAULT_SAFE_LINEAR` o `EXPLICIT_CIRCULAR` |
+| circularity_status | Estado geométrico que habilita o bloquea el modelo circular |
+| closing_segment_included | Indica si existe el arco última→primera |
+| cut_stop_id | Primera parada usada sólo como referencia de presentación |
+| sequence_coverage_pct | Demanda OD representable por el orden del modelo seleccionado |
+| linear_baseline_sequence_coverage_pct | Cobertura del algoritmo lineal comparable |
+| coverage_gain_pct_points | Ganancia frente a la línea base lineal |
+| cut_sensitivity_max_coverage_delta_pct | Variación máxima al rotar el corte del circuito |
 | from_stop_id / to_stop_id | Extremos públicos del tramo GTFS |
 | average_boardings_at_from_stop | Subidas promedio asignadas al inicio del tramo |
 | average_alightings_at_from_stop | Bajadas promedio asignadas a esa parada |
@@ -336,6 +344,20 @@ carga por período. `estimated_load_factor_pct` es un promedio sobre salidas
 programadas, no el máximo observado de un vehículo. Si
 `sequence_coverage_pct` es menor que 90 %, el perfil debe tratarse como
 exploratorio hasta revisar variantes, circularidad o bajadas estimadas.
+
+El modelo `CIRCULAR` usa distancia modular entre origen y destino, incorpora
+un segmento adicional entre la última y la primera parada y comprueba
+conservación local:
+
+`carga_salida = carga_entrada + subidas - bajadas`.
+
+Sólo puede ejecutarse para un recorrido-sentido `CONFIRMED_CIRCULAR` y nunca
+reemplaza automáticamente el archivo lineal.
+
+Cuando una parada aparece varias veces, se selecciona el arco dirigido
+positivo más corto. Un par con origen y destino idénticos y sin otra aparición
+distinguible permanece excluido porque el GTFS no permite inferir si representa
+un viaje completo alrededor del circuito.
 
 ## network_ranking_AAAA_MM_AAAA_MM_DD_tipo_dia_*.json
 
