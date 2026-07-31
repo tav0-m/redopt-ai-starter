@@ -315,6 +315,65 @@ def test_project_status_validates_explicit_circular_profile(
     )
 
 
+def test_project_status_reconciles_circular_readiness_portfolio(
+    workspace_tmp_path: Path,
+) -> None:
+    data_dir, reports_dir = _write_healthy_project(
+        workspace_tmp_path
+    )
+    processed = data_dir / "processed"
+    (processed / "route_circularity.csv").write_text(
+        (
+            "route_id,direction_id,scheduled_trip_templates,"
+            "circular_trip_templates,circularity_status,"
+            "load_profile_model_status,"
+            "automatic_profile_model_change_allowed\n"
+            "B03,0,25,25,CONFIRMED_CIRCULAR,"
+            "CIRCULAR_REVIEW_REQUIRED,False\n"
+        ),
+        encoding="utf-8",
+    )
+    readiness_stem = "circular_load_readiness_2026_04_13_laboral"
+    (processed / f"{readiness_stem}.parquet").write_bytes(b"test")
+    (reports_dir / f"{readiness_stem}.csv").write_text(
+        "route_id,readiness_status\nB03,READY\n",
+        encoding="utf-8",
+    )
+    _write_json(
+        reports_dir / f"{readiness_stem}.json",
+        {
+            "period": "2026-04",
+            "reference_date": "2026-04-13",
+            "day_type": "LABORAL",
+            "confirmed_circular_route_directions": 1,
+            "ready_route_directions": 1,
+            "status_counts": {"READY": 1},
+            "human_review_required": True,
+            "automatic_profile_generation_allowed": False,
+        },
+    )
+
+    result = build_project_status(
+        project_root=workspace_tmp_path,
+        data_dir=data_dir,
+        reports_dir=reports_dir,
+        period="2026-04",
+        reference_date="2026-04-13",
+        day_type="LABORAL",
+    )
+
+    checks = {check["key"]: check for check in result.checks}
+    assert result.failed_checks == 0
+    assert checks["quality.circular_load_readiness"]["status"] == "PASS"
+    assert (
+        checks[
+            "safety.circular_load_readiness_no_auto_generation"
+        ]["status"]
+        == "PASS"
+    )
+    assert checks["model.circular_routes_review"]["status"] == "PASS"
+
+
 def test_project_status_requires_audit_for_network_exceptions(
     workspace_tmp_path: Path,
 ) -> None:

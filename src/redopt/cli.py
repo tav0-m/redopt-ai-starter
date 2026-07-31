@@ -12,6 +12,10 @@ from redopt.analysis.circular_routes import (
     CircularRouteAuditError,
     audit_circular_routes,
 )
+from redopt.analysis.circular_load_readiness import (
+    CircularLoadReadinessError,
+    audit_circular_load_readiness,
+)
 from redopt.analysis.demand import DemandSummaryError, build_demand_summary
 from redopt.analysis.network_kpis import (
     NetworkKpiError,
@@ -2094,6 +2098,158 @@ def route_load_profile(
         "Fechas consideradas: " + ", ".join(result.service_dates)
     )
     console.print(f"Parquet: {result.output_path}")
+    console.print(f"Reporte: {result.report_path}")
+
+
+@app.command("audit-circular-load-readiness")
+def audit_circular_load_readiness_command(
+    day_type: str = typer.Option(
+        "LABORAL",
+        "--day-type",
+        help="LABORAL, SABADO o DOMINGO.",
+    ),
+    period: str = typer.Option(
+        "2026-04",
+        "--period",
+        help="Período AAAA-MM del Parquet OD.",
+    ),
+    reference_date: str = typer.Option(
+        "2026-04-13",
+        "--reference-date",
+        help="Fecha AAAA-MM-DD de oferta y homologación.",
+    ),
+    top: int = typer.Option(
+        20,
+        "--top",
+        min=1,
+        max=200,
+        help="Cantidad de candidatos listados en el reporte.",
+    ),
+) -> None:
+    settings = _settings()
+    try:
+        selected_reference_date = date.fromisoformat(
+            reference_date.strip()
+        )
+    except ValueError:
+        raise typer.BadParameter(
+            "--reference-date debe usar el formato AAAA-MM-DD."
+        ) from None
+    period_token = period.strip().replace("-", "_")
+    date_token = selected_reference_date.isoformat().replace("-", "_")
+    snapshot, _, network_dir = _reference_gtfs(
+        settings,
+        selected_reference_date,
+        require_network_tables=True,
+    )
+    try:
+        result = audit_circular_load_readiness(
+            circularity_path=network_dir / "route_circularity.csv",
+            service_crosswalk_path=(
+                settings.processed_dir
+                / f"stage_service_crosswalk_{date_token}.parquet"
+            ),
+            od_path=(
+                settings.processed_dir
+                / f"stage_od_{period_token}.parquet"
+            ),
+            stop_crosswalk_path=(
+                settings.processed_dir
+                / f"demand_boardings_{period_token}.parquet"
+            ),
+            supply_path=(
+                settings.processed_dir
+                / f"operational_supply_{date_token}.parquet"
+            ),
+            trip_sequence_path=(
+                network_dir / "trip_stop_sequence.parquet"
+            ),
+            processed_dir=settings.processed_dir,
+            reports_dir=settings.reports_dir,
+            day_type=day_type,
+            top_n=top,
+        )
+    except (
+        CircularLoadReadinessError,
+        LoadProfileError,
+        OSError,
+        ValueError,
+    ) as exc:
+        console.print(
+            "[red]No se pudo auditar la preparación circular:[/red] "
+            f"{exc}"
+        )
+        raise typer.Exit(code=2) from None
+
+    summary = Table(title="Preparación de perfiles de carga circulares")
+    summary.add_column("Indicador")
+    summary.add_column("Resultado", justify="right")
+    summary.add_row(
+        "Sentidos circulares confirmados",
+        str(result.confirmed_circular_route_directions),
+    )
+    summary.add_row(
+        "Con homologación operacional",
+        str(result.operationally_mapped_route_directions),
+    )
+    summary.add_row(
+        "Con demanda OD",
+        str(result.route_directions_with_od),
+    )
+    summary.add_row(
+        "Listos para revisión humana",
+        str(result.ready_route_directions),
+    )
+    console.print(summary)
+
+    statuses = Table(title="Resultado de las reglas de calidad")
+    statuses.add_column("Estado")
+    statuses.add_column("Sentidos", justify="right")
+    for status, count in result.status_counts.items():
+        statuses.add_row(status, str(count))
+    console.print(statuses)
+
+    candidates = Table(title="Candidatos prioritarios")
+    candidates.add_column("Rango", justify="right")
+    candidates.add_column("Recorrido")
+    candidates.add_column("Sentido")
+    candidates.add_column("Destino")
+    candidates.add_column("Nivel")
+    candidates.add_column("OD/día", justify="right")
+    candidates.add_column("Ganancia", justify="right")
+    candidates.add_column("OD recuperados/día", justify="right")
+    for row in result.top_ready_candidates:
+        candidates.add_row(
+            str(row["priority_rank"]),
+            str(row["route_id"]),
+            str(row["direction_id"]),
+            str(row["destination"]),
+            str(row["priority_tier"]),
+            _format_number_es(row["strict_od_trips_per_day"], 1),
+            (
+                _format_number_es(
+                    row["coverage_gain_pct_points"],
+                    2,
+                )
+                + " pp"
+            ),
+            _format_number_es(
+                row["recovered_od_trips_per_day"],
+                1,
+            ),
+        )
+    console.print(candidates)
+    console.print(
+        f"GTFS temporal: {snapshot.feed_version} "
+        f"({snapshot.feed_start_date} a {snapshot.feed_end_date})"
+    )
+    console.print(
+        "[yellow]Control: esta auditoría sólo recomienda candidatos. "
+        "Todos requieren revisión humana y ningún perfil se genera o "
+        "reemplaza automáticamente.[/yellow]"
+    )
+    console.print(f"Parquet: {result.output_path}")
+    console.print(f"CSV: {result.csv_path}")
     console.print(f"Reporte: {result.report_path}")
 
 

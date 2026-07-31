@@ -39,6 +39,7 @@ dist/
 /reports/maps/**
 !/reports/maps/.gitkeep
 /reports/*.json
+/reports/*.csv
 
 # Archivos temporales y logs
 *.log

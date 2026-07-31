@@ -317,6 +317,225 @@ def _check_freshness(
     )
 
 
+def _check_circular_load_readiness(
+    checks: _Checks,
+    *,
+    confirmed_circular_rows: int,
+    readiness_path: Path,
+    readiness_csv_path: Path,
+    readiness_report_path: Path,
+    period: str,
+    reference_date: str,
+    day_type: str,
+    dependencies: list[Path],
+) -> None:
+    data_exists = checks.file(
+        "processed.circular_load_readiness",
+        "procesados",
+        readiness_path,
+        "cartera de perfiles circulares",
+        required=False,
+    )
+    csv_exists = checks.file(
+        "report.circular_load_readiness_csv",
+        "reportes",
+        readiness_csv_path,
+        "CSV de preparación circular",
+        required=False,
+    )
+    report_exists = checks.file(
+        "report.circular_load_readiness",
+        "reportes",
+        readiness_report_path,
+        "reporte de preparación circular",
+        required=False,
+    )
+    if not report_exists:
+        checks.add(
+            "model.circular_routes_review",
+            "modelado",
+            "WARN",
+            (
+                f"{confirmed_circular_rows} recorrido-sentido circulares "
+                "requieren priorización. Ejecuta "
+                "audit-circular-load-readiness."
+            ),
+            actual=confirmed_circular_rows,
+            expected=0,
+        )
+        return
+    try:
+        report = json.loads(
+            readiness_report_path.read_text(encoding="utf-8")
+        )
+    except (OSError, UnicodeError, json.JSONDecodeError) as exc:
+        checks.add(
+            "report.circular_load_readiness.json",
+            "reportes",
+            "FAIL",
+            f"El reporte de preparación circular no es JSON válido: {exc}",
+        )
+        checks.add(
+            "model.circular_routes_review",
+            "modelado",
+            "FAIL",
+            "No se pudo validar la cartera de perfiles circulares.",
+        )
+        return
+    if not isinstance(report, dict):
+        checks.add(
+            "report.circular_load_readiness.schema",
+            "reportes",
+            "FAIL",
+            "El reporte de preparación circular debe ser un objeto JSON.",
+        )
+        checks.add(
+            "model.circular_routes_review",
+            "modelado",
+            "FAIL",
+            "No se pudo validar la cartera de perfiles circulares.",
+        )
+        return
+
+    for field, expected, label in (
+        ("period", period, "Período de preparación circular"),
+        (
+            "reference_date",
+            reference_date,
+            "Fecha de preparación circular",
+        ),
+        ("day_type", day_type, "Tipo de día de preparación circular"),
+    ):
+        _check_exact_value(
+            checks,
+            key=f"alignment.circular_load_readiness_{field}",
+            category="alineación",
+            report=report,
+            field=field,
+            expected=expected,
+            label=label,
+        )
+
+    raw_total = report.get("confirmed_circular_route_directions")
+    raw_ready = report.get("ready_route_directions")
+    raw_status_counts = report.get("status_counts")
+    try:
+        total = int(raw_total)
+        ready = int(raw_ready)
+        status_total = sum(
+            int(value)
+            for value in (
+                raw_status_counts.values()
+                if isinstance(raw_status_counts, dict)
+                else []
+            )
+        )
+        counts_valid = (
+            total == confirmed_circular_rows
+            and 0 <= ready <= total
+            and status_total == total
+        )
+    except (TypeError, ValueError):
+        total = -1
+        ready = -1
+        status_total = -1
+        counts_valid = False
+    checks.add(
+        "quality.circular_load_readiness",
+        "calidad",
+        "PASS" if counts_valid else "FAIL",
+        (
+            "La cartera circular reconcilia inventario, estados y "
+            "prioridades."
+            if counts_valid
+            else "La cartera circular no reconcilia sus conteos."
+        ),
+        actual={
+            "inventory": confirmed_circular_rows,
+            "portfolio": total,
+            "ready": ready,
+            "status_total": status_total,
+        },
+        expected={
+            "portfolio": confirmed_circular_rows,
+            "status_total": confirmed_circular_rows,
+        },
+    )
+    human_review = report.get("human_review_required") is True
+    no_automatic_generation = (
+        report.get("automatic_profile_generation_allowed") is False
+    )
+    safety_valid = human_review and no_automatic_generation
+    checks.add(
+        "safety.circular_load_readiness_no_auto_generation",
+        "seguridad",
+        "PASS" if safety_valid else "FAIL",
+        (
+            "La cartera exige revisión humana y no genera perfiles "
+            "automáticamente."
+            if safety_valid
+            else "La cartera no conserva los bloqueos de seguridad."
+        ),
+        actual={
+            "human_review_required": report.get(
+                "human_review_required"
+            ),
+            "automatic_profile_generation_allowed": report.get(
+                "automatic_profile_generation_allowed"
+            ),
+        },
+        expected={
+            "human_review_required": True,
+            "automatic_profile_generation_allowed": False,
+        },
+    )
+    if counts_valid:
+        pending = total - ready
+        checks.add(
+            "model.circular_routes_review",
+            "modelado",
+            "PASS" if pending == 0 else "WARN",
+            (
+                f"{ready} recorrido-sentido están priorizados y listos "
+                f"para revisión humana; {pending} requieren resolver "
+                "brechas."
+            ),
+            actual={"ready": ready, "pending": pending},
+            expected={"pending": 0},
+        )
+    else:
+        checks.add(
+            "model.circular_routes_review",
+            "modelado",
+            "FAIL",
+            "No se pudo reconciliar la cartera de perfiles circulares.",
+        )
+
+    if data_exists:
+        _check_freshness(
+            checks,
+            key="freshness.circular_load_readiness_data",
+            output_path=readiness_path,
+            dependencies=dependencies,
+            label="Cartera de perfiles circulares",
+        )
+    if csv_exists:
+        _check_freshness(
+            checks,
+            key="freshness.circular_load_readiness_csv",
+            output_path=readiness_csv_path,
+            dependencies=dependencies,
+            label="CSV de preparación circular",
+        )
+    _check_freshness(
+        checks,
+        key="freshness.circular_load_readiness_report",
+        output_path=readiness_report_path,
+        dependencies=dependencies,
+        label="Reporte de preparación circular",
+    )
+
+
 def _check_network_exceptions(
     checks: _Checks,
     report: dict[str, object],
@@ -503,6 +722,18 @@ def build_project_status(
             f"{day_token}.parquet"
         )
     )
+    circular_readiness_path = (
+        processed_dir
+        / f"circular_load_readiness_{date_token}_{day_token}.parquet"
+    )
+    circular_readiness_csv_path = (
+        reports_dir
+        / f"circular_load_readiness_{date_token}_{day_token}.csv"
+    )
+    circular_readiness_report_path = (
+        reports_dir
+        / f"circular_load_readiness_{date_token}_{day_token}.json"
+    )
     for key, path, label in (
         ("processed.route_catalog", route_catalog_path, "catálogo de rutas"),
         ("processed.destinations", destinations_path, "destinos"),
@@ -650,29 +881,41 @@ def build_project_status(
             actual=unsafe_circular_rows,
             expected=0,
         )
-        checks.add(
-            "model.circular_routes_review",
-            "modelado",
-            (
-                "FAIL"
-                if not circularity_valid
-                else "WARN"
-                if confirmed_circular_rows > 0
-                else "PASS"
-            ),
-            (
-                f"{confirmed_circular_rows} recorrido-sentido circulares "
-                "requieren un modelo de carga específico."
-                if circularity_valid and confirmed_circular_rows > 0
-                else (
-                    "No hay recorridos circulares pendientes."
-                    if circularity_valid
-                    else "No se pudo evaluar la circularidad."
-                )
-            ),
-            actual=confirmed_circular_rows,
-            expected=0,
-        )
+        if not circularity_valid:
+            checks.add(
+                "model.circular_routes_review",
+                "modelado",
+                "FAIL",
+                "No se pudo evaluar la circularidad.",
+            )
+        elif confirmed_circular_rows > 0:
+            _check_circular_load_readiness(
+                checks,
+                confirmed_circular_rows=confirmed_circular_rows,
+                readiness_path=circular_readiness_path,
+                readiness_csv_path=circular_readiness_csv_path,
+                readiness_report_path=circular_readiness_report_path,
+                period=selected_period,
+                reference_date=selected_reference_date,
+                day_type=selected_day_type,
+                dependencies=[
+                    route_circularity_path,
+                    crosswalk_path,
+                    od_path,
+                    demand_path,
+                    supply_path,
+                    trip_sequence_path,
+                ],
+            )
+        else:
+            checks.add(
+                "model.circular_routes_review",
+                "modelado",
+                "PASS",
+                "No hay recorridos circulares pendientes.",
+                actual=0,
+                expected=0,
+            )
 
     gtfs_report_path = (
         reports_dir / "data_quality_report.json"

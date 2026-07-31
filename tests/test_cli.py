@@ -307,6 +307,19 @@ def test_route_load_profile_is_registered() -> None:
     assert "--model" in result.stdout
 
 
+def test_audit_circular_load_readiness_is_registered() -> None:
+    result = runner.invoke(
+        app,
+        ["audit-circular-load-readiness", "--help"],
+    )
+
+    assert result.exit_code == 0
+    assert "--day-type" in result.stdout
+    assert "--period" in result.stdout
+    assert "--reference-date" in result.stdout
+    assert "--top" in result.stdout
+
+
 def test_network_ranking_is_registered() -> None:
     result = runner.invoke(app, ["network-ranking", "--help"])
 

@@ -482,6 +482,7 @@ config/route_variant_decisions.csv
 config/variant_evidence_sources.csv
 data/processed/route_load_profile_AAAA_MM_recorrido_tipo_dia.parquet
 data/processed/route_load_profile_AAAA_MM_recorrido_circular_tipo_dia.parquet
+data/processed/circular_load_readiness_AAAA_MM_DD_tipo_dia.parquet
 reports/data_quality_report.json
 reports/demand_quality_report.json
 reports/demand_summary_AAAA_MM_tipo_dia.json
@@ -505,6 +506,8 @@ reports/route_circularity_AAAA_MM_DD.json
 reports/network_ranking_AAAA_MM_AAAA_MM_DD_tipo_dia_*.json
 reports/route_load_profile_AAAA_MM_recorrido_tipo_dia.json
 reports/route_load_profile_AAAA_MM_recorrido_circular_tipo_dia.json
+reports/circular_load_readiness_AAAA_MM_DD_tipo_dia.csv
+reports/circular_load_readiness_AAAA_MM_DD_tipo_dia.json
 reports/maps/*.html
 ```
 
@@ -831,7 +834,40 @@ recuperó `1.229,9377` viajes OD diarios y obtuvo una ganancia de `24,3673`
 puntos porcentuales, error de conservación `0` y sensibilidad al punto de
 corte `0`.
 
-## 26. Criterios de éxito
+## 26. Priorizar perfiles circulares
+
+Antes de generar más perfiles uno por uno, audita toda la cartera circular:
+
+```powershell
+python -m redopt.cli audit-circular-load-readiness --day-type LABORAL --period 2026-04 --reference-date 2026-04-13 --top 20
+```
+
+El comando cruza circularidad, homologación de servicios, OD, homologación de
+paradas, oferta y la secuencia del GTFS temporal. Para cada recorrido-sentido
+calcula la cobertura lineal y circular, los viajes OD diarios recuperables, la
+sensibilidad al punto de corte y una prioridad de implementación.
+
+Un candidato queda `READY` cuando tiene:
+
+- homologación operacional y demanda OD positiva;
+- salidas programadas;
+- al menos `98 %` de homologación de paradas;
+- al menos `95 %` de cobertura de secuencia circular;
+- sensibilidad al corte no mayor a `0,01` puntos porcentuales;
+- una ganancia mínima de `5` puntos porcentuales frente al modelo lineal.
+
+La prioridad `HIGH`, `MEDIUM` o `STANDARD` se asigna por los viajes OD
+recuperables al día. En la corrida laboral del 13 de abril de 2026 se
+clasificaron `88` candidatos `READY`: `16` de prioridad alta, `28` media y
+`44` estándar. Los otros `14` casos quedaron explícitamente bloqueados o
+en revisión.
+
+Los archivos Parquet, CSV y JSON conservan el detalle y los umbrales. Todas
+las filas mantienen `human_review_required=True` y
+`automatic_profile_generation_allowed=False`: el ranking no crea perfiles,
+no reemplaza la línea base y no modifica demanda, oferta u homologaciones.
+
+## 27. Criterios de éxito
 
 - Cero errores críticos en la validación.
 - Catálogo de recorridos generado.
@@ -857,6 +893,7 @@ corte `0`.
 - Perfil de carga con balance final cero y cobertura de secuencia explícita.
 - Perfil circular con tramo de cierre, conservación por parada y sensibilidad
   nula al punto de corte.
+- Cartera circular priorizada con reglas de calidad y aprobación humana.
 - Resultados reproducibles desde cero.
 
 ## 27. Siguiente etapa
