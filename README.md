@@ -485,6 +485,7 @@ data/processed/route_load_profile_AAAA_MM_recorrido_circular_tipo_dia.parquet
 data/processed/circular_load_readiness_AAAA_MM_DD_tipo_dia.parquet
 data/processed/circular_load_pilot_AAAA_MM_DD_tipo_dia.parquet
 data/processed/capacity_scenarios_AAAA_MM_recorrido_sentido_modelo_tipo_dia.parquet
+data/processed/capacity_feasibility_AAAA_MM_recorrido_sentido_modelo_tipo_dia_demanda_*.parquet
 reports/data_quality_report.json
 reports/demand_quality_report.json
 reports/demand_summary_AAAA_MM_tipo_dia.json
@@ -514,6 +515,8 @@ reports/circular_load_pilot_AAAA_MM_DD_tipo_dia.csv
 reports/circular_load_pilot_AAAA_MM_DD_tipo_dia.json
 reports/capacity_scenarios_AAAA_MM_recorrido_sentido_modelo_tipo_dia.csv
 reports/capacity_scenarios_AAAA_MM_recorrido_sentido_modelo_tipo_dia.json
+reports/capacity_feasibility_AAAA_MM_recorrido_sentido_modelo_tipo_dia_demanda_*.csv
+reports/capacity_feasibility_AAAA_MM_recorrido_sentido_modelo_tipo_dia_demanda_*.json
 reports/maps/*.html
 ```
 
@@ -529,6 +532,13 @@ Para validar el perfil circular de B03:
 
 ```powershell
 python -m redopt.cli project-status --period 2026-04 --reference-date 2026-04-13 --day-type LABORAL --profile-route B03 --profile-model CIRCULAR
+```
+
+Cuando el perfil se generó para un único sentido, indícalo explícitamente. Por
+ejemplo, para C02 sentido 0:
+
+```powershell
+python -m redopt.cli project-status --period 2026-04 --reference-date 2026-04-13 --day-type LABORAL --profile-route C02 --profile-direction 0 --profile-model CIRCULAR
 ```
 
 El comando no vuelve a leer los CSV de etapas. Comprueba archivos, reportes,
@@ -937,7 +947,43 @@ regularidad. Todas las filas mantienen `proposal_only=True`,
 `human_review_required=True` y
 `automatic_supply_change_allowed=False`.
 
-## 29. Criterios de éxito
+## 29. Evaluar la factibilidad operacional
+
+Convierte las salidas recomendadas en frecuencia, intervalo, tiempo de ciclo,
+flota incremental, horas-bus y vehículo-km. Para el escenario central de C02:
+
+```powershell
+python -m redopt.cli evaluate-capacity-feasibility --route C02 --direction 0 --model circular --day-type LABORAL --period 2026-04 --reference-date 2026-04-13 --demand-change 0 --recovery-minutes 10 --reserve-pct 15
+```
+
+La primera versión se limita deliberadamente a recorridos confirmados como
+circulares. En ellos se aplica:
+
+```text
+tiempo de ciclo = tiempo de recorrido GTFS + recuperación
+buses activos adicionales = salidas adicionales × tiempo de ciclo
+                             / duración del período
+buses con reserva = techo(buses activos × (1 + reserva porcentual))
+```
+
+Para C02 en `PMA`, el GTFS histórico entrega `81,65 min`; con `10 min` de
+recuperación, el ciclo estimado es `91,65 min`. La propuesta central cambia el
+intervalo promedio de `7,50` a `6,00 min`, requiere aproximadamente `4` buses
+incluyendo una reserva de `15 %`, agrega `4,58 horas-bus` y `52,47 vehículo-km`
+por día de servicio.
+
+En la sensibilidad de demanda `+10 %`, las recomendaciones afectan `PMA`,
+`TPMA` y `FPMA`: suman `7` salidas, un máximo aproximado de `5` buses con
+reserva, `10,40 horas-bus` y `122,43 vehículo-km` adicionales por día.
+
+La evaluación queda en `REQUIRES_FLEET_AND_COST_INPUTS` mientras no se aporten
+datos operacionales reales. `--available-spare-buses` debe provenir de la
+asignación de flota. Los parámetros `--cost-per-bus-hour` y
+`--cost-per-vehicle-km` deben informarse juntos y desde una fuente financiera
+trazable; el sistema no inventa valores predeterminados. Aun con esos datos,
+la factibilidad será condicional hasta construir y validar el horario.
+
+## 30. Criterios de éxito
 
 - Cero errores críticos en la validación.
 - Catálogo de recorridos generado.
@@ -967,18 +1013,15 @@ regularidad. Todas las filas mantienen `proposal_only=True`,
 - Piloto circular técnicamente validado y separado de la revisión de
   capacidad operacional.
 - Escenarios de capacidad reproducibles sin modificar la oferta programada.
+- Factibilidad operacional parametrizada con tiempo GTFS, frecuencia, flota,
+  horas-bus y vehículo-km, sin aplicar cambios automáticos.
 - Resultados reproducibles desde cero.
 
-## 27. Siguiente etapa
+## 31. Siguiente etapa
 
-Obtener una regla DTPM/AFC que confirme si los códigos técnicos observados
-deben atribuirse a `210v` o `506v` fuera de los horarios de las variantes `e`.
-Mientras esas fuentes no existan, conservar las cuatro decisiones como
-`PENDING` o registrar `NEEDS_EVIDENCE`, siempre con revisor, fecha y
-fundamento. La cola `variant_evidence_requests` especifica las ocho gestiones
-necesarias y su prioridad. Sólo una decisión sustentada podrá alimentar la
-simulación de overrides. La circularidad geométrica y el perfil cíclico de B03
-ya están validados. El siguiente desarrollo es ejecutar una auditoría por
-lotes sobre los 102 recorrido-sentido circulares, priorizando volumen,
-ganancia de cobertura y calidad OD antes de ampliar el modelo. Después se
-incorporarán regularidad real, velocidades, calendario y eventos.
+Obtener para C02 la flota de reserva disponible y costos unitarios trazables.
+Después se debe construir un horario tentativo para las tres salidas PMA,
+comprobar solapamientos de buses, capacidad de terminal y sensibilidad a
+tráfico. En paralelo, continúa pendiente la regla DTPM/AFC para atribuir los
+códigos técnicos de `210v` y `506v`; esas decisiones deben permanecer como
+`PENDING` o `NEEDS_EVIDENCE` hasta contar con respaldo verificable.

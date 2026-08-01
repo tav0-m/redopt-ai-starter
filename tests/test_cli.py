@@ -145,6 +145,7 @@ def test_project_status_is_registered() -> None:
     assert "--reference-date" in result.stdout
     assert "--day-type" in result.stdout
     assert "--profile-route" in result.stdout
+    assert "--profile-direction" in result.stdout
     assert "--profile-model" in result.stdout
 
 
@@ -341,6 +342,23 @@ def test_simulate_route_capacity_is_registered() -> None:
     assert "--target-load" in result.stdout
     assert "--demand-changes" in result.stdout
     assert "--max-added" in result.stdout
+
+
+def test_evaluate_capacity_feasibility_is_registered() -> None:
+    result = runner.invoke(
+        app,
+        ["evaluate-capacity-feasibility", "--help"],
+    )
+
+    assert result.exit_code == 0
+    assert "--route" in result.stdout
+    assert "--direction" in result.stdout
+    assert "--demand-change" in result.stdout
+    assert "--recovery-minutes" in result.stdout
+    assert "--reserve-pct" in result.stdout
+    assert "--available-spare-b" in result.stdout
+    assert "--cost-per-bus-hour" in result.stdout
+    assert "--cost-per-vehicle-" in result.stdout
 
 
 def test_network_ranking_is_registered() -> None:

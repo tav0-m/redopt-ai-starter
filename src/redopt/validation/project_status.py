@@ -51,6 +51,7 @@ class ProjectStatusResult:
     reference_date: str
     day_type: str
     profile_route: str | None
+    profile_direction: int | None
     profile_model: str
     overall_status: str
     passed_checks: int
@@ -932,6 +933,254 @@ def _check_capacity_scenarios(
     )
 
 
+def _check_capacity_feasibility(
+    checks: _Checks,
+    *,
+    report_paths: list[Path],
+    expected_route_directions: int,
+    period: str,
+    reference_date: str,
+    day_type: str,
+) -> None:
+    if not report_paths:
+        checks.add(
+            "model.capacity_operational_feasibility",
+            "modelado",
+            "WARN",
+            (
+                f"Hay {expected_route_directions} revisión(es) de "
+                "capacidad sin evaluación operacional."
+            ),
+            actual=0,
+            expected=f">= {expected_route_directions}",
+        )
+        return
+
+    loaded_reports: list[tuple[Path, dict[str, object]]] = []
+    invalid_reports = 0
+    for path in report_paths:
+        try:
+            payload = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, UnicodeError, json.JSONDecodeError):
+            invalid_reports += 1
+            continue
+        if not isinstance(payload, dict):
+            invalid_reports += 1
+            continue
+        loaded_reports.append((path, payload))
+    checks.add(
+        "report.capacity_operational_feasibility",
+        "reportes",
+        "PASS" if invalid_reports == 0 else "FAIL",
+        (
+            f"Hay {len(loaded_reports)} evaluación(es) operacional(es) "
+            "válida(s)."
+            if invalid_reports == 0
+            else f"Hay {invalid_reports} reporte(s) operacional(es) inválido(s)."
+        ),
+        actual={"valid": len(loaded_reports), "invalid": invalid_reports},
+        expected={"invalid": 0},
+    )
+    if not loaded_reports:
+        return
+
+    aligned = all(
+        str(report.get("period")) == period
+        and str(report.get("reference_date")) == reference_date
+        and str(report.get("day_type")) == day_type
+        for _, report in loaded_reports
+    )
+    checks.add(
+        "alignment.capacity_operational_feasibility",
+        "alineación",
+        "PASS" if aligned else "FAIL",
+        (
+            "La factibilidad coincide con período, fecha y tipo de día."
+            if aligned
+            else "La factibilidad no coincide con el corte solicitado."
+        ),
+    )
+    safety_valid = all(
+        report.get("proposal_only") is True
+        and report.get("human_review_required") is True
+        and report.get("automatic_supply_change_allowed") is False
+        for _, report in loaded_reports
+    )
+    checks.add(
+        "safety.capacity_feasibility_no_auto_supply_change",
+        "seguridad",
+        "PASS" if safety_valid else "FAIL",
+        (
+            "La evaluación no autoriza cambios automáticos de oferta."
+            if safety_valid
+            else "La evaluación no conserva los bloqueos de seguridad."
+        ),
+    )
+
+    artifact_failures = 0
+    quality_failures = 0
+    stale_artifacts = 0
+    missing_input_reports = 0
+    pending_schedule_reports = 0
+    assessed_route_directions: set[tuple[str, int]] = set()
+    for report_path, report in loaded_reports:
+        input_paths = [
+            Path(str(report.get(field, "")))
+            for field in (
+                "capacity_scenarios_path",
+                "operational_supply_path",
+                "trip_sequence_path",
+                "route_circularity_path",
+            )
+        ]
+        output_paths = [
+            Path(str(report.get(field, "")))
+            for field in ("output_path", "csv_path")
+        ]
+        artifacts_exist = all(
+            path.is_file() for path in input_paths + output_paths
+        )
+        artifact_failures += int(not artifacts_exist)
+        if artifacts_exist:
+            newest_input = max(path.stat().st_mtime for path in input_paths)
+            oldest_output = min(
+                path.stat().st_mtime
+                for path in output_paths + [report_path]
+            )
+            stale_artifacts += int(oldest_output + 1 < newest_input)
+        try:
+            output_rows = int(report.get("output_rows"))
+            affected_periods = int(report.get("affected_periods"))
+            departures = int(
+                report.get("total_required_additional_departures")
+            )
+            maximum_buses = int(
+                report.get("maximum_estimated_additional_buses")
+            )
+            fallback_periods = int(
+                report.get("runtime_fallback_periods")
+            )
+            recovery = float(report.get("recovery_minutes"))
+            reserve = float(report.get("reserve_pct"))
+            quality_valid = (
+                output_rows == affected_periods
+                and output_rows >= 0
+                and departures >= 0
+                and maximum_buses >= 0
+                and 0 <= fallback_periods <= affected_periods
+                and 0 <= recovery <= 180
+                and 0 <= reserve <= 100
+                and bool(report.get("overall_status"))
+            )
+            assessed_route_directions.add(
+                (
+                    str(report.get("route_id")),
+                    int(report.get("direction_id")),
+                )
+            )
+        except (TypeError, ValueError):
+            quality_valid = False
+        quality_failures += int(not quality_valid)
+        missing_inputs = report.get("missing_operational_inputs")
+        missing_input_reports += int(
+            not isinstance(missing_inputs, list) or bool(missing_inputs)
+        )
+        try:
+            schedule_affected_periods = int(
+                report.get("affected_periods", 0)
+            )
+        except (TypeError, ValueError):
+            schedule_affected_periods = 0
+        pending_schedule_reports += int(
+            report.get("schedule_status")
+            == "REQUIRES_TIMETABLE_SIMULATION"
+            and schedule_affected_periods > 0
+        )
+
+    checks.add(
+        "processed.capacity_operational_feasibility",
+        "procesados",
+        "PASS" if artifact_failures == 0 else "FAIL",
+        (
+            "Los artefactos de factibilidad están completos."
+            if artifact_failures == 0
+            else f"Faltan artefactos en {artifact_failures} evaluación(es)."
+        ),
+        actual=artifact_failures,
+        expected=0,
+    )
+    checks.add(
+        "quality.capacity_operational_feasibility",
+        "calidad",
+        "PASS" if quality_failures == 0 else "FAIL",
+        (
+            "Las métricas operacionales tienen contratos válidos."
+            if quality_failures == 0
+            else f"Hay {quality_failures} evaluación(es) inconsistente(s)."
+        ),
+        actual=quality_failures,
+        expected=0,
+    )
+    checks.add(
+        "freshness.capacity_operational_feasibility",
+        "vigencia",
+        "PASS" if stale_artifacts == 0 else "WARN",
+        (
+            "La factibilidad es posterior a todos sus insumos."
+            if stale_artifacts == 0
+            else f"Hay {stale_artifacts} evaluación(es) desactualizada(s)."
+        ),
+        actual=stale_artifacts,
+        expected=0,
+    )
+    checks.add(
+        "operations.capacity_feasibility_inputs",
+        "operación",
+        "PASS" if missing_input_reports == 0 else "WARN",
+        (
+            "La flota y los costos unitarios fueron declarados."
+            if missing_input_reports == 0
+            else (
+                f"Hay {missing_input_reports} evaluación(es) sin flota o "
+                "costos unitarios confirmados."
+            )
+        ),
+        actual=missing_input_reports,
+        expected=0,
+    )
+    checks.add(
+        "operations.capacity_feasibility_schedule",
+        "operación",
+        "PASS" if pending_schedule_reports == 0 else "WARN",
+        (
+            "No quedan horarios incrementales por simular."
+            if pending_schedule_reports == 0
+            else (
+                f"Hay {pending_schedule_reports} evaluación(es) que "
+                "requieren construir y probar un horario."
+            )
+        ),
+        actual=pending_schedule_reports,
+        expected=0,
+    )
+    assessed = len(assessed_route_directions)
+    checks.add(
+        "model.capacity_operational_feasibility",
+        "modelado",
+        (
+            "PASS"
+            if assessed >= expected_route_directions
+            else "WARN"
+        ),
+        (
+            f"Se evaluaron {assessed} de {expected_route_directions} "
+            "recorrido(s)-sentido con revisión de capacidad."
+        ),
+        actual=assessed,
+        expected=f">= {expected_route_directions}",
+    )
+
+
 def _check_network_exceptions(
     checks: _Checks,
     report: dict[str, object],
@@ -984,11 +1233,16 @@ def build_project_status(
     reference_date: str,
     day_type: str,
     profile_route: str | None = None,
+    profile_direction: int | None = None,
     profile_model: str = "LINEAR",
 ) -> ProjectStatusResult:
     """Construye un control integral sin reprocesar las fuentes pesadas."""
     if not re.fullmatch(r"\d{4}-\d{2}", period.strip()):
         raise ProjectStatusError("period debe usar el formato AAAA-MM.")
+    if profile_direction not in {None, 0, 1}:
+        raise ProjectStatusError(
+            "profile_direction debe ser 0, 1 o quedar vacío."
+        )
     try:
         selected_reference = date.fromisoformat(reference_date.strip())
     except ValueError:
@@ -1357,6 +1611,21 @@ def build_project_status(
                             )
                         ),
                         expected_scenarios=(
+                            expected_capacity_scenarios
+                        ),
+                        period=selected_period,
+                        reference_date=selected_reference_date,
+                        day_type=selected_day_type,
+                    )
+                    _check_capacity_feasibility(
+                        checks,
+                        report_paths=sorted(
+                            reports_dir.glob(
+                                f"capacity_feasibility_{period_token}_*_"
+                                f"{day_token}_demanda_*.json"
+                            )
+                        ),
+                        expected_route_directions=(
                             expected_capacity_scenarios
                         ),
                         period=selected_period,
@@ -2687,6 +2956,11 @@ def build_project_status(
     )
     if selected_profile_route:
         route_token = _safe_token(selected_profile_route)
+        profile_direction_token = (
+            f"sentido_{profile_direction}_"
+            if profile_direction is not None
+            else ""
+        )
         profile_model_token = (
             "circular_"
             if selected_profile_model == "CIRCULAR"
@@ -2696,6 +2970,7 @@ def build_project_status(
             processed_dir
             / (
                 f"route_load_profile_{period_token}_{route_token}_"
+                f"{profile_direction_token}"
                 f"{profile_model_token}{day_token}.parquet"
             )
         )
@@ -2703,6 +2978,7 @@ def build_project_status(
             reports_dir
             / (
                 f"route_load_profile_{period_token}_{route_token}_"
+                f"{profile_direction_token}"
                 f"{profile_model_token}{day_token}.json"
             )
         )
@@ -2965,6 +3241,7 @@ def build_project_status(
         reference_date=selected_reference_date,
         day_type=selected_day_type,
         profile_route=selected_profile_route,
+        profile_direction=profile_direction,
         profile_model=selected_profile_model,
         overall_status=overall_status,
         passed_checks=counts["PASS"],

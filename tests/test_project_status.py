@@ -258,11 +258,17 @@ def test_project_status_validates_explicit_circular_profile(
     )
     (
         processed
-        / "route_load_profile_2026_04_B03_circular_laboral.parquet"
+        / (
+            "route_load_profile_2026_04_B03_sentido_0_"
+            "circular_laboral.parquet"
+        )
     ).write_bytes(b"test")
     _write_json(
         reports_dir
-        / "route_load_profile_2026_04_B03_circular_laboral.json",
+        / (
+            "route_load_profile_2026_04_B03_sentido_0_"
+            "circular_laboral.json"
+        ),
         {
             "route_id": "B03",
             "profile_model": "CIRCULAR",
@@ -297,11 +303,13 @@ def test_project_status_validates_explicit_circular_profile(
         reference_date="2026-04-13",
         day_type="LABORAL",
         profile_route="B03",
+        profile_direction=0,
         profile_model="CIRCULAR",
     )
 
     assert result.failed_checks == 0
     assert result.profile_model == "CIRCULAR"
+    assert result.profile_direction == 0
     checks = {check["key"]: check for check in result.checks}
     assert checks["alignment.profile_model"]["status"] == "PASS"
     assert (
@@ -402,6 +410,51 @@ def test_project_status_reconciles_circular_readiness_portfolio(
             "automatic_supply_change_allowed": False,
         },
     )
+    feasibility_stem = (
+        "capacity_feasibility_2026_04_B03_sentido_0_"
+        "circular_laboral_demanda_0"
+    )
+    feasibility_supply = processed / "feasibility_supply.parquet"
+    feasibility_trips = processed / "feasibility_trips.parquet"
+    feasibility_circularity = processed / "feasibility_circularity.csv"
+    feasibility_output = processed / f"{feasibility_stem}.parquet"
+    feasibility_csv = reports_dir / f"{feasibility_stem}.csv"
+    feasibility_supply.write_bytes(b"supply")
+    feasibility_trips.write_bytes(b"trips")
+    feasibility_circularity.write_text("circular", encoding="utf-8")
+    feasibility_output.write_bytes(b"feasibility")
+    feasibility_csv.write_text("period_code\nPMA\n", encoding="utf-8")
+    _write_json(
+        reports_dir / f"{feasibility_stem}.json",
+        {
+            "capacity_scenarios_path": str(capacity_output),
+            "operational_supply_path": str(feasibility_supply),
+            "trip_sequence_path": str(feasibility_trips),
+            "route_circularity_path": str(feasibility_circularity),
+            "output_path": str(feasibility_output),
+            "csv_path": str(feasibility_csv),
+            "period": "2026-04",
+            "reference_date": "2026-04-13",
+            "day_type": "LABORAL",
+            "route_id": "B03",
+            "direction_id": 0,
+            "output_rows": 1,
+            "affected_periods": 1,
+            "total_required_additional_departures": 3,
+            "maximum_estimated_additional_buses": 4,
+            "runtime_fallback_periods": 0,
+            "recovery_minutes": 10.0,
+            "reserve_pct": 15.0,
+            "overall_status": (
+                "CONDITIONALLY_FEASIBLE_PENDING_TIMETABLE_VALIDATION"
+            ),
+            "missing_operational_inputs": [],
+            "schedule_status": "SCHEDULE_VALIDATED",
+            "proposal_only": True,
+            "human_review_required": True,
+            "automatic_supply_change_allowed": False,
+        },
+    )
 
     result = build_project_status(
         project_root=workspace_tmp_path,
@@ -433,6 +486,23 @@ def test_project_status_reconciles_circular_readiness_portfolio(
         == "PASS"
     )
     assert checks["model.capacity_scenarios"]["status"] == "PASS"
+    assert (
+        checks["quality.capacity_operational_feasibility"]["status"]
+        == "PASS"
+    )
+    assert (
+        checks["safety.capacity_feasibility_no_auto_supply_change"][
+            "status"
+        ]
+        == "PASS"
+    )
+    assert (
+        checks["model.capacity_operational_feasibility"]["status"]
+        == "PASS"
+    )
+    assert checks["operations.capacity_feasibility_inputs"]["status"] == (
+        "PASS"
+    )
 
 
 def test_project_status_requires_audit_for_network_exceptions(

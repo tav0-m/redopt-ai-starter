@@ -24,6 +24,10 @@ from redopt.analysis.capacity_scenarios import (
     CapacityScenarioError,
     simulate_capacity_scenarios,
 )
+from redopt.analysis.operational_feasibility import (
+    OperationalFeasibilityError,
+    evaluate_operational_feasibility,
+)
 from redopt.analysis.demand import DemandSummaryError, build_demand_summary
 from redopt.analysis.network_kpis import (
     NetworkKpiError,
@@ -281,6 +285,16 @@ def project_status(
             "validarán, por ejemplo 506."
         ),
     ),
+    profile_direction: int | None = typer.Option(
+        None,
+        "--profile-direction",
+        min=0,
+        max=1,
+        help=(
+            "Sentido 0 o 1 cuando el perfil fue generado para un solo "
+            "sentido."
+        ),
+    ),
     profile_model: str = typer.Option(
         "LINEAR",
         "--profile-model",
@@ -297,6 +311,7 @@ def project_status(
             reference_date=reference_date,
             day_type=day_type,
             profile_route=profile_route,
+            profile_direction=profile_direction,
             profile_model=profile_model,
         )
     except (ProjectStatusError, OSError, ValueError) as exc:
@@ -2580,6 +2595,207 @@ def simulate_route_capacity_command(
         "[yellow]Simulación propuesta: no considera disponibilidad de "
         "flota, costos, tráfico ni regularidad. No modifica la oferta "
         "programada y requiere revisión humana.[/yellow]"
+    )
+    console.print(f"Parquet: {result.output_path}")
+    console.print(f"CSV: {result.csv_path}")
+    console.print(f"Reporte: {result.report_path}")
+
+
+@app.command("evaluate-capacity-feasibility")
+def evaluate_capacity_feasibility_command(
+    route: str = typer.Option(
+        ...,
+        "--route",
+        help="Código comercial del recorrido, por ejemplo C02.",
+    ),
+    direction: int = typer.Option(
+        ...,
+        "--direction",
+        min=0,
+        max=1,
+        help="Sentido GTFS 0 o 1.",
+    ),
+    model: str = typer.Option(
+        "circular",
+        "--model",
+        help="CIRCULAR; los recorridos lineales aún no están habilitados.",
+    ),
+    day_type: str = typer.Option(
+        "LABORAL",
+        "--day-type",
+        help="LABORAL, SABADO o DOMINGO.",
+    ),
+    period: str = typer.Option(
+        "2026-04",
+        "--period",
+        help="Período AAAA-MM de los escenarios de capacidad.",
+    ),
+    reference_date: str = typer.Option(
+        "2026-04-13",
+        "--reference-date",
+        help="Fecha AAAA-MM-DD de la oferta y del GTFS histórico.",
+    ),
+    demand_change: float = typer.Option(
+        0.0,
+        "--demand-change",
+        help="Cambio de demanda ya simulado, por ejemplo 0 o 10.",
+    ),
+    recovery_minutes: float = typer.Option(
+        10.0,
+        "--recovery-minutes",
+        min=0.0,
+        max=180.0,
+        help="Minutos de recuperación agregados al tiempo GTFS.",
+    ),
+    reserve_pct: float = typer.Option(
+        15.0,
+        "--reserve-pct",
+        min=0.0,
+        max=100.0,
+        help="Margen porcentual de flota sobre el requerimiento estimado.",
+    ),
+    available_spare_buses: int | None = typer.Option(
+        None,
+        "--available-spare-buses",
+        min=0,
+        help="Flota de reserva declarada; omitir si aún no se conoce.",
+    ),
+    cost_per_bus_hour: float | None = typer.Option(
+        None,
+        "--cost-per-bus-hour",
+        min=0.0,
+        help="Costo unitario por hora-bus; requiere costo por kilómetro.",
+    ),
+    cost_per_vehicle_km: float | None = typer.Option(
+        None,
+        "--cost-per-vehicle-km",
+        min=0.0,
+        help="Costo unitario por vehículo-km; requiere costo por hora-bus.",
+    ),
+    currency: str = typer.Option(
+        "CLP",
+        "--currency",
+        help="Moneda de los costos unitarios, por ejemplo CLP.",
+    ),
+) -> None:
+    settings = _settings()
+    try:
+        selected_reference_date = date.fromisoformat(
+            reference_date.strip()
+        )
+    except ValueError:
+        raise typer.BadParameter(
+            "--reference-date debe usar el formato AAAA-MM-DD."
+        ) from None
+    selected_model = model.strip().upper()
+    if selected_model != "CIRCULAR":
+        raise typer.BadParameter(
+            "--model debe ser CIRCULAR en esta primera versión."
+        )
+    selected_day_type = day_type.strip().upper()
+    if selected_day_type not in {"LABORAL", "SABADO", "DOMINGO"}:
+        raise typer.BadParameter(
+            "--day-type debe ser LABORAL, SABADO o DOMINGO."
+        )
+    period_token = period.strip().replace("-", "_")
+    date_token = selected_reference_date.isoformat().replace("-", "_")
+    route_token = _safe_report_token(route)
+    snapshot, _, network_dir = _reference_gtfs(
+        settings,
+        selected_reference_date,
+        require_network_tables=True,
+    )
+    capacity_path = settings.processed_dir / (
+        f"capacity_scenarios_{period_token}_{route_token}_"
+        f"sentido_{direction}_circular_{selected_day_type.lower()}.parquet"
+    )
+    try:
+        result = evaluate_operational_feasibility(
+            capacity_scenarios_path=capacity_path,
+            operational_supply_path=(
+                settings.processed_dir
+                / f"operational_supply_{date_token}.parquet"
+            ),
+            trip_sequence_path=network_dir / "trip_stop_sequence.parquet",
+            route_circularity_path=network_dir / "route_circularity.csv",
+            processed_dir=settings.processed_dir,
+            reports_dir=settings.reports_dir,
+            gtfs_reference=snapshot.feed_version,
+            demand_change_pct=demand_change,
+            recovery_minutes=recovery_minutes,
+            reserve_pct=reserve_pct,
+            available_spare_buses=available_spare_buses,
+            cost_per_bus_hour=cost_per_bus_hour,
+            cost_per_vehicle_km=cost_per_vehicle_km,
+            currency=currency,
+        )
+    except (OperationalFeasibilityError, OSError, ValueError) as exc:
+        console.print(
+            f"[red]No se pudo evaluar la factibilidad:[/red] {exc}"
+        )
+        raise typer.Exit(code=2) from None
+
+    summary = Table(
+        title=(
+            f"Factibilidad operacional {result.route_id} — sentido "
+            f"{result.direction_id} — demanda "
+            f"{_format_number_es(result.selected_demand_change_pct, 1)}%"
+        )
+    )
+    summary.add_column("Período")
+    summary.add_column("Salidas +", justify="right")
+    summary.add_column("Intervalo base", justify="right")
+    summary.add_column("Intervalo propuesto", justify="right")
+    summary.add_column("Ciclo", justify="right")
+    summary.add_column("Buses + reserva", justify="right")
+    summary.add_column("Veh-km", justify="right")
+    for row in result.period_assessments:
+        summary.add_row(
+            str(row["period_code"]),
+            str(row["required_additional_departures"]),
+            f"{_format_number_es(row['baseline_headway_minutes'], 2)} min",
+            f"{_format_number_es(row['projected_headway_minutes'], 2)} min",
+            f"{_format_number_es(row['cycle_time_minutes'], 2)} min",
+            str(row["estimated_additional_buses_with_reserve"]),
+            _format_number_es(row["added_vehicle_km"], 2),
+        )
+    console.print(summary)
+    console.print(
+        "Requerimiento máximo estimado: "
+        f"{result.maximum_estimated_additional_buses} buses; "
+        "horas-bus adicionales/día: "
+        f"{_format_number_es(
+            result.total_added_vehicle_hours_per_service_day,
+            2,
+        )}; vehículo-km adicionales/día: "
+        f"{_format_number_es(
+            result.total_added_vehicle_km_per_service_day,
+            2,
+        )}."
+    )
+    if result.estimated_incremental_cost_per_service_day is None:
+        console.print(
+            "[yellow]Costo no estimado: informa juntos "
+            "--cost-per-bus-hour y --cost-per-vehicle-km.[/yellow]"
+        )
+    else:
+        console.print(
+            "Costo incremental paramétrico/día: "
+            f"{_format_number_es(
+                result.estimated_incremental_cost_per_service_day,
+                2,
+            )} {result.currency}."
+        )
+    if result.available_spare_buses is None:
+        console.print(
+            "[yellow]Flota no confirmada: informa "
+            "--available-spare-buses con un dato operacional.[/yellow]"
+        )
+    console.print(f"Estado: {result.overall_status}")
+    console.print(
+        "[yellow]La flota es una aproximación de planificación. Deben "
+        "validarse el horario, las terminales, el tráfico y la asignación "
+        "real; no se modifica la oferta oficial.[/yellow]"
     )
     console.print(f"Parquet: {result.output_path}")
     console.print(f"CSV: {result.csv_path}")
