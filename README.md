@@ -65,12 +65,21 @@ python run_pipeline.py
 
 Este comando procesa exclusivamente la base GTFS:
 
-1. descarga el ZIP oficial;
-2. extrae los archivos GTFS;
+1. descarga el ZIP oficial o reutiliza la caché solo si coinciden URL y
+   SHA-256;
+2. extrae los archivos GTFS en un área temporal, rechazando rutas inseguras,
+   enlaces, archivos cifrados, duplicados y tamaños anómalos;
 3. valida estructura, columnas, claves y coordenadas;
 4. construye tablas procesadas y calcula distancias usando `shapes.txt`;
 5. identifica destinos principales y variantes por sentido;
 6. genera el catálogo de servicios.
+
+La nueva versión solo promueve un feed cuando contiene los cinco archivos
+mínimos (`feed_info.txt`, `routes.txt`, `trips.txt`, `stops.txt` y
+`stop_times.txt`). Registra URL, SHA-256, tamaño y fecha de descarga tanto en
+`data/raw/gtfs_download_metadata.txt` como dentro de `data/raw/gtfs/`. Si la
+descarga, la extracción o la instalación fallan, conserva el ZIP y el GTFS
+canónico anteriores.
 
 La demanda, la Tabla de Etapas, la oferta operacional y los KPIs se procesan
 con los comandos especializados descritos más adelante. Usa `project-status`
@@ -450,6 +459,11 @@ Cuando DTPM publique una versión nueva, cambia esa URL y ejecuta:
 ```powershell
 python run_pipeline.py --force-download
 ```
+
+El cambio de URL también invalida automáticamente la caché. La opción
+`--force-download` es útil para volver a consultar exactamente la misma URL.
+En ambos casos, el feed anterior permanece disponible hasta que el nuevo ZIP
+supera las verificaciones y puede instalarse correctamente.
 
 ## 17. Resultados generados
 
