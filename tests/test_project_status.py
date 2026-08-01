@@ -375,6 +375,33 @@ def test_project_status_reconciles_circular_readiness_portfolio(
             "automatic_network_rollout_allowed": False,
         },
     )
+    capacity_stem = (
+        "capacity_scenarios_2026_04_B03_sentido_0_circular_laboral"
+    )
+    capacity_profile = processed / "capacity_profile.parquet"
+    capacity_output = processed / f"{capacity_stem}.parquet"
+    capacity_csv = reports_dir / f"{capacity_stem}.csv"
+    capacity_profile.write_bytes(b"profile")
+    capacity_output.write_bytes(b"scenarios")
+    capacity_csv.write_text("scenario\nbase\n", encoding="utf-8")
+    _write_json(
+        reports_dir / f"{capacity_stem}.json",
+        {
+            "profile_path": str(capacity_profile),
+            "output_path": str(capacity_output),
+            "csv_path": str(capacity_csv),
+            "period": "2026-04",
+            "reference_date": "2026-04-13",
+            "day_type": "LABORAL",
+            "target_load_factor_pct": 85.0,
+            "scenario_rows": 15,
+            "baseline_required_additional_departures": 3,
+            "conservative_required_additional_departures": 4,
+            "proposal_only": True,
+            "human_review_required": True,
+            "automatic_supply_change_allowed": False,
+        },
+    )
 
     result = build_project_status(
         project_root=workspace_tmp_path,
@@ -398,6 +425,14 @@ def test_project_status_reconciles_circular_readiness_portfolio(
     assert checks["quality.circular_load_pilot"]["status"] == "PASS"
     assert checks["model.circular_load_pilot"]["status"] == "PASS"
     assert checks["operations.circular_load_pilot"]["status"] == "WARN"
+    assert checks["quality.capacity_scenarios"]["status"] == "PASS"
+    assert (
+        checks["safety.capacity_scenarios_no_auto_supply_change"][
+            "status"
+        ]
+        == "PASS"
+    )
+    assert checks["model.capacity_scenarios"]["status"] == "PASS"
 
 
 def test_project_status_requires_audit_for_network_exceptions(

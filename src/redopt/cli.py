@@ -20,6 +20,10 @@ from redopt.analysis.circular_load_pilot import (
     CircularLoadPilotError,
     run_circular_load_pilot,
 )
+from redopt.analysis.capacity_scenarios import (
+    CapacityScenarioError,
+    simulate_capacity_scenarios,
+)
 from redopt.analysis.demand import DemandSummaryError, build_demand_summary
 from redopt.analysis.network_kpis import (
     NetworkKpiError,
@@ -36,6 +40,7 @@ from redopt.analysis.network_exceptions import (
 )
 from redopt.analysis.route_demand import (
     RouteDemandError,
+    _safe_report_token,
     build_route_demand_summary,
 )
 from redopt.analysis.route_variants import (
@@ -2419,6 +2424,162 @@ def circular_load_pilot_command(
         "[yellow]Las cargas son estimaciones de planificación. El piloto "
         "requiere revisión humana y no autoriza un despliegue automático "
         "en toda la red.[/yellow]"
+    )
+    console.print(f"Parquet: {result.output_path}")
+    console.print(f"CSV: {result.csv_path}")
+    console.print(f"Reporte: {result.report_path}")
+
+
+@app.command("simulate-route-capacity")
+def simulate_route_capacity_command(
+    route: str = typer.Option(
+        ...,
+        "--route",
+        help="Código comercial del recorrido, por ejemplo C02.",
+    ),
+    direction: int = typer.Option(
+        ...,
+        "--direction",
+        min=0,
+        max=1,
+        help="Sentido GTFS 0 o 1.",
+    ),
+    model: str = typer.Option(
+        "circular",
+        "--model",
+        help="LINEAR o CIRCULAR.",
+    ),
+    day_type: str = typer.Option(
+        "LABORAL",
+        "--day-type",
+        help="LABORAL, SABADO o DOMINGO.",
+    ),
+    period: str = typer.Option(
+        "2026-04",
+        "--period",
+        help="Período AAAA-MM del perfil de carga.",
+    ),
+    target_load: float = typer.Option(
+        85.0,
+        "--target-load",
+        min=1.0,
+        max=100.0,
+        help="Carga estimada objetivo, en porcentaje.",
+    ),
+    demand_changes: str = typer.Option(
+        "-10,0,10",
+        "--demand-changes",
+        help="Cambios porcentuales separados por coma.",
+    ),
+    max_added_departures: int = typer.Option(
+        4,
+        "--max-added-departures",
+        min=0,
+        max=50,
+        help="Máximo de salidas adicionales simuladas por período.",
+    ),
+) -> None:
+    settings = _settings()
+    selected_model = model.strip().upper()
+    if selected_model not in {"LINEAR", "CIRCULAR"}:
+        raise typer.BadParameter("--model debe ser LINEAR o CIRCULAR.")
+    selected_day_type = day_type.strip().upper()
+    if selected_day_type not in {"LABORAL", "SABADO", "DOMINGO"}:
+        raise typer.BadParameter(
+            "--day-type debe ser LABORAL, SABADO o DOMINGO."
+        )
+    try:
+        selected_demand_changes = tuple(
+            float(value.strip())
+            for value in demand_changes.split(",")
+            if value.strip()
+        )
+    except ValueError:
+        raise typer.BadParameter(
+            "--demand-changes debe contener números separados por coma."
+        ) from None
+    if not selected_demand_changes:
+        raise typer.BadParameter(
+            "--demand-changes debe incluir al menos un valor."
+        )
+
+    period_token = period.strip().replace("-", "_")
+    route_token = _safe_report_token(route)
+    model_token = "_circular" if selected_model == "CIRCULAR" else ""
+    profile_path = settings.processed_dir / (
+        f"route_load_profile_{period_token}_{route_token}_"
+        f"sentido_{direction}{model_token}_"
+        f"{selected_day_type.lower()}.parquet"
+    )
+    try:
+        result = simulate_capacity_scenarios(
+            profile_path=profile_path,
+            processed_dir=settings.processed_dir,
+            reports_dir=settings.reports_dir,
+            target_load_factor_pct=target_load,
+            demand_changes_pct=selected_demand_changes,
+            maximum_added_departures=max_added_departures,
+        )
+    except (CapacityScenarioError, OSError, ValueError) as exc:
+        console.print(
+            f"[red]No se pudo simular la capacidad:[/red] {exc}"
+        )
+        raise typer.Exit(code=2) from None
+
+    summary = Table(
+        title=(
+            f"Escenarios de capacidad {result.route_id} — sentido "
+            f"{result.direction_id}"
+        )
+    )
+    summary.add_column("Período")
+    summary.add_column("Horario")
+    summary.add_column("Demanda")
+    summary.add_column("Carga base", justify="right")
+    summary.add_column("Salidas adicionales", justify="right")
+    summary.add_column("Carga proyectada", justify="right")
+    for row in result.period_recommendations:
+        summary.add_row(
+            str(row["period_code"]),
+            str(row["time_range"]),
+            f"{_format_number_es(row['demand_change_pct'], 1)}%",
+            (
+                _format_number_es(
+                    row["baseline_peak_load_factor_pct"],
+                    2,
+                )
+                + "%"
+            ),
+            str(row["required_additional_departures"]),
+            (
+                _format_number_es(
+                    row["projected_peak_load_factor_pct"],
+                    2,
+                )
+                + "%"
+            ),
+        )
+    console.print(summary)
+    console.print(
+        f"Punta base: {result.baseline_peak_period_code} "
+        f"({result.baseline_peak_time_range}), tramo "
+        f"{result.baseline_peak_from_stop_id} -> "
+        f"{result.baseline_peak_to_stop_id}, carga "
+        f"{_format_number_es(
+            result.baseline_peak_load_factor_pct,
+            2,
+        )}%."
+    )
+    console.print(
+        "Salidas adicionales mínimas: escenario central="
+        f"{result.baseline_required_additional_departures}; "
+        "escenario conservador="
+        f"{result.conservative_required_additional_departures}."
+    )
+    console.print(
+        "[yellow]Simulación propuesta: no considera disponibilidad de "
+        "flota, costos, tráfico ni regularidad. No modifica la oferta "
+        "programada y requiere revisión humana.[/yellow]"
     )
     console.print(f"Parquet: {result.output_path}")
     console.print(f"CSV: {result.csv_path}")

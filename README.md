@@ -484,6 +484,7 @@ data/processed/route_load_profile_AAAA_MM_recorrido_tipo_dia.parquet
 data/processed/route_load_profile_AAAA_MM_recorrido_circular_tipo_dia.parquet
 data/processed/circular_load_readiness_AAAA_MM_DD_tipo_dia.parquet
 data/processed/circular_load_pilot_AAAA_MM_DD_tipo_dia.parquet
+data/processed/capacity_scenarios_AAAA_MM_recorrido_sentido_modelo_tipo_dia.parquet
 reports/data_quality_report.json
 reports/demand_quality_report.json
 reports/demand_summary_AAAA_MM_tipo_dia.json
@@ -511,6 +512,8 @@ reports/circular_load_readiness_AAAA_MM_DD_tipo_dia.csv
 reports/circular_load_readiness_AAAA_MM_DD_tipo_dia.json
 reports/circular_load_pilot_AAAA_MM_DD_tipo_dia.csv
 reports/circular_load_pilot_AAAA_MM_DD_tipo_dia.json
+reports/capacity_scenarios_AAAA_MM_recorrido_sentido_modelo_tipo_dia.csv
+reports/capacity_scenarios_AAAA_MM_recorrido_sentido_modelo_tipo_dia.json
 reports/maps/*.html
 ```
 
@@ -903,7 +906,38 @@ Los resultados mantienen `human_review_required=True` y
 `automatic_network_rollout_allowed=False`. El piloto no modifica la oferta,
 no reemplaza perfiles lineales y no extiende el modelo al resto de la red.
 
-## 28. Criterios de éxito
+## 28. Simular escenarios de capacidad
+
+Cuando el piloto detecte una carga sobre el umbral, simula demanda y salidas
+sin modificar la oferta programada. Para C02 sentido 0:
+
+```powershell
+python -m redopt.cli simulate-route-capacity --route C02 --direction 0 --model circular --day-type LABORAL --period 2026-04 --target-load 85 --demand-changes=-10,0,10 --max-added-departures 4
+```
+
+El análisis selecciona el tramo de mayor carga de cada período y aplica:
+
+```text
+carga proyectada = demanda del tramo × factor de demanda
+                    / ((salidas actuales + salidas agregadas)
+                       × plazas promedio por salida)
+```
+
+El escenario asume que cada salida agregada conserva las `90` plazas promedio
+actuales. Para la punta `PMA` de C02, tramo `PC396 → PC397`, el resultado es:
+
+- demanda `-10 %`: `1` salida adicional y carga proyectada `83,58 %`;
+- demanda central: `3` salidas adicionales y carga proyectada `80,48 %`;
+- demanda `+10 %`: `4` salidas adicionales y carga proyectada `83,00 %`.
+
+También se identifican medidas preventivas en `TPMA` y `FPMA` bajo crecimiento
+de demanda. Estas cifras no constituyen un plan operacional aprobado: deben
+validarse contra flota disponible, costos, tráfico, tiempos de ciclo y
+regularidad. Todas las filas mantienen `proposal_only=True`,
+`human_review_required=True` y
+`automatic_supply_change_allowed=False`.
+
+## 29. Criterios de éxito
 
 - Cero errores críticos en la validación.
 - Catálogo de recorridos generado.
@@ -932,6 +966,7 @@ no reemplaza perfiles lineales y no extiende el modelo al resto de la red.
 - Cartera circular priorizada con reglas de calidad y aprobación humana.
 - Piloto circular técnicamente validado y separado de la revisión de
   capacidad operacional.
+- Escenarios de capacidad reproducibles sin modificar la oferta programada.
 - Resultados reproducibles desde cero.
 
 ## 27. Siguiente etapa

@@ -760,6 +760,178 @@ def _check_circular_load_pilot(
     )
 
 
+def _check_capacity_scenarios(
+    checks: _Checks,
+    *,
+    report_paths: list[Path],
+    expected_scenarios: int,
+    period: str,
+    reference_date: str,
+    day_type: str,
+) -> None:
+    if not report_paths:
+        checks.add(
+            "model.capacity_scenarios",
+            "modelado",
+            "WARN",
+            (
+                f"El piloto tiene {expected_scenarios} revisiones de "
+                "capacidad sin escenarios simulados."
+            ),
+            actual=0,
+            expected=f">= {expected_scenarios}",
+        )
+        return
+
+    loaded_reports: list[tuple[Path, dict[str, object]]] = []
+    invalid_reports = 0
+    for path in report_paths:
+        try:
+            payload = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, UnicodeError, json.JSONDecodeError):
+            invalid_reports += 1
+            continue
+        if not isinstance(payload, dict):
+            invalid_reports += 1
+            continue
+        loaded_reports.append((path, payload))
+    checks.add(
+        "report.capacity_scenarios",
+        "reportes",
+        "PASS" if invalid_reports == 0 else "FAIL",
+        (
+            f"Hay {len(loaded_reports)} reporte(s) válido(s) de escenarios "
+            "de capacidad."
+            if invalid_reports == 0
+            else f"Hay {invalid_reports} reporte(s) inválido(s)."
+        ),
+        actual={
+            "valid": len(loaded_reports),
+            "invalid": invalid_reports,
+        },
+        expected={"invalid": 0},
+    )
+    if not loaded_reports:
+        return
+
+    aligned = all(
+        str(report.get("period")) == period
+        and str(report.get("reference_date")) == reference_date
+        and str(report.get("day_type")) == day_type
+        for _, report in loaded_reports
+    )
+    checks.add(
+        "alignment.capacity_scenarios",
+        "alineación",
+        "PASS" if aligned else "FAIL",
+        (
+            "Los escenarios coinciden con período, fecha y tipo de día."
+            if aligned
+            else "Los escenarios no coinciden con el corte solicitado."
+        ),
+    )
+    safety_valid = all(
+        report.get("proposal_only") is True
+        and report.get("human_review_required") is True
+        and report.get("automatic_supply_change_allowed") is False
+        for _, report in loaded_reports
+    )
+    checks.add(
+        "safety.capacity_scenarios_no_auto_supply_change",
+        "seguridad",
+        "PASS" if safety_valid else "FAIL",
+        (
+            "Los escenarios son propuestas y no modifican la oferta."
+            if safety_valid
+            else "Los escenarios no conservan los bloqueos de seguridad."
+        ),
+    )
+
+    artifact_failures = 0
+    stale_artifacts = 0
+    quality_failures = 0
+    for _, report in loaded_reports:
+        profile_path = Path(str(report.get("profile_path", "")))
+        output_path = Path(str(report.get("output_path", "")))
+        csv_path = Path(str(report.get("csv_path", "")))
+        required = report.get("baseline_required_additional_departures")
+        conservative = report.get(
+            "conservative_required_additional_departures"
+        )
+        try:
+            quality_valid = (
+                int(report.get("scenario_rows", 0)) > 0
+                and int(required) >= 0
+                and int(conservative) >= 0
+                and 1 <= float(report.get("target_load_factor_pct")) <= 100
+            )
+        except (TypeError, ValueError):
+            quality_valid = False
+        quality_failures += int(not quality_valid)
+        artifacts_exist = all(
+            path.is_file() for path in (profile_path, output_path, csv_path)
+        )
+        artifact_failures += int(not artifacts_exist)
+        if artifacts_exist:
+            newest_input = profile_path.stat().st_mtime
+            stale_artifacts += int(
+                min(output_path.stat().st_mtime, csv_path.stat().st_mtime)
+                + 1
+                < newest_input
+            )
+    checks.add(
+        "processed.capacity_scenarios",
+        "procesados",
+        "PASS" if artifact_failures == 0 else "FAIL",
+        (
+            "Los artefactos de escenarios de capacidad están completos."
+            if artifact_failures == 0
+            else f"Faltan artefactos en {artifact_failures} escenario(s)."
+        ),
+        actual=artifact_failures,
+        expected=0,
+    )
+    checks.add(
+        "quality.capacity_scenarios",
+        "calidad",
+        "PASS" if quality_failures == 0 else "FAIL",
+        (
+            "Los escenarios tienen rangos y recomendaciones válidos."
+            if quality_failures == 0
+            else f"Hay {quality_failures} escenario(s) inconsistentes."
+        ),
+        actual=quality_failures,
+        expected=0,
+    )
+    checks.add(
+        "freshness.capacity_scenarios",
+        "vigencia",
+        "PASS" if stale_artifacts == 0 else "WARN",
+        (
+            "Los escenarios son posteriores a sus perfiles de carga."
+            if stale_artifacts == 0
+            else f"Hay {stale_artifacts} escenario(s) desactualizado(s)."
+        ),
+        actual=stale_artifacts,
+        expected=0,
+    )
+    checks.add(
+        "model.capacity_scenarios",
+        "modelado",
+        (
+            "PASS"
+            if len(loaded_reports) >= expected_scenarios
+            else "WARN"
+        ),
+        (
+            f"Se simularon {len(loaded_reports)} de "
+            f"{expected_scenarios} revisiones de capacidad."
+        ),
+        actual=len(loaded_reports),
+        expected=f">= {expected_scenarios}",
+    )
+
+
 def _check_network_exceptions(
     checks: _Checks,
     report: dict[str, object],
@@ -1155,6 +1327,42 @@ def build_project_status(
                         circular_readiness_report_path,
                     ],
                 )
+                try:
+                    pilot_payload = json.loads(
+                        circular_pilot_report_path.read_text(
+                            encoding="utf-8"
+                        )
+                    )
+                    expected_capacity_scenarios = int(
+                        pilot_payload.get(
+                            "capacity_review_profiles",
+                            0,
+                        )
+                    )
+                except (
+                    OSError,
+                    UnicodeError,
+                    json.JSONDecodeError,
+                    TypeError,
+                    ValueError,
+                ):
+                    expected_capacity_scenarios = 0
+                if expected_capacity_scenarios > 0:
+                    _check_capacity_scenarios(
+                        checks,
+                        report_paths=sorted(
+                            reports_dir.glob(
+                                f"capacity_scenarios_{period_token}_*_"
+                                f"{day_token}.json"
+                            )
+                        ),
+                        expected_scenarios=(
+                            expected_capacity_scenarios
+                        ),
+                        period=selected_period,
+                        reference_date=selected_reference_date,
+                        day_type=selected_day_type,
+                    )
         else:
             checks.add(
                 "model.circular_routes_review",

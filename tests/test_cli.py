@@ -332,6 +332,17 @@ def test_circular_load_pilot_is_registered() -> None:
     assert "--force" in result.stdout
 
 
+def test_simulate_route_capacity_is_registered() -> None:
+    result = runner.invoke(app, ["simulate-route-capacity", "--help"])
+
+    assert result.exit_code == 0
+    assert "--route" in result.stdout
+    assert "--direction" in result.stdout
+    assert "--target-load" in result.stdout
+    assert "--demand-changes" in result.stdout
+    assert "--max-added" in result.stdout
+
+
 def test_network_ranking_is_registered() -> None:
     result = runner.invoke(app, ["network-ranking", "--help"])
 
