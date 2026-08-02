@@ -57,6 +57,45 @@ Set-ExecutionPolicy -Scope Process -ExecutionPolicy Bypass
 .venv\Scripts\Activate.ps1
 ```
 
+### 2.1. Guardar los datos pesados fuera de OneDrive
+
+El código puede permanecer en OneDrive, pero se recomienda guardar `raw`,
+`interim` y `processed` en un directorio local no sincronizado. La variable
+`REDOPT_DATA_DIR` acepta rutas relativas, absolutas y variables de entorno.
+
+Para migrar una instalación existente, primero simula e inventaría la copia:
+
+```powershell
+python -m redopt.cli migrate-data --destination "$env:LOCALAPPDATA\RedOptAI\data"
+```
+
+Si el origen, el número de archivos y el tamaño son correctos, copia hacia un
+área temporal, calcula SHA-256 para cada archivo y promueve el destino solo
+después de verificarlo:
+
+```powershell
+python -m redopt.cli migrate-data --destination "$env:LOCALAPPDATA\RedOptAI\data" --apply
+```
+
+La migración excluye `raw/gtfs_extracted`, porque es una copia heredada del
+feed canónico, y los directorios temporales `interim/pytest*`. No elimina el
+origen. Activa el nuevo almacenamiento únicamente después de una segunda
+verificación completa:
+
+```powershell
+python -m redopt.cli activate-data-storage --destination "$env:LOCALAPPDATA\RedOptAI\data"
+```
+
+Abre una terminal nueva y comprueba la configuración:
+
+```powershell
+python -m redopt.cli project-status
+```
+
+El manifiesto `.redopt-storage-manifest.json` conserva rutas relativas,
+tamaños y huellas SHA-256. La copia original puede retirarse solamente después
+de ejecutar el pipeline y obtener `0 FAIL` con el nuevo almacenamiento.
+
 ## 3. Ejecutar el pipeline base GTFS
 
 ```powershell

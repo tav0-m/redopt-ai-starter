@@ -3187,33 +3187,40 @@ def build_project_status(
             expected="al menos un mapa HTML",
         )
 
-    if (raw_dir / "gtfs_extracted").exists() and gtfs_dir.exists():
-        checks.add(
-            "efficiency.duplicate_gtfs_tree",
-            "eficiencia",
-            "WARN",
-            (
-                "Existen gtfs/ y gtfs_extracted/; conservan una copia "
-                "duplicada del feed."
-            ),
-            actual=[
-                str(gtfs_dir),
-                str(raw_dir / "gtfs_extracted"),
-            ],
-            expected="una sola copia canónica",
-        )
-    if "onedrive" in str(data_dir).casefold():
-        checks.add(
-            "efficiency.onedrive_data",
-            "eficiencia",
-            "WARN",
-            (
-                "Los datos pesados están dentro de OneDrive; la "
-                "sincronización puede aumentar tiempos y bloqueos."
-            ),
-            actual=str(data_dir),
-            expected="directorio local no sincronizado",
-        )
+    duplicate_gtfs = (
+        (raw_dir / "gtfs_extracted").exists() and gtfs_dir.exists()
+    )
+    checks.add(
+        "efficiency.duplicate_gtfs_tree",
+        "eficiencia",
+        "WARN" if duplicate_gtfs else "PASS",
+        (
+            "Existen gtfs/ y gtfs_extracted/; conservan una copia "
+            "duplicada del feed."
+            if duplicate_gtfs
+            else "El almacenamiento conserva una sola copia GTFS canónica."
+        ),
+        actual=(
+            [str(gtfs_dir), str(raw_dir / "gtfs_extracted")]
+            if duplicate_gtfs
+            else str(gtfs_dir)
+        ),
+        expected="una sola copia canónica",
+    )
+    data_in_onedrive = "onedrive" in str(data_dir).casefold()
+    checks.add(
+        "efficiency.onedrive_data",
+        "eficiencia",
+        "WARN" if data_in_onedrive else "PASS",
+        (
+            "Los datos pesados están dentro de OneDrive; la "
+            "sincronización puede aumentar tiempos y bloqueos."
+            if data_in_onedrive
+            else "Los datos pesados están en almacenamiento local no sincronizado."
+        ),
+        actual=str(data_dir),
+        expected="directorio local no sincronizado",
+    )
 
     counts = {
         status: sum(row.status == status for row in checks.rows)

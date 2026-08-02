@@ -7,6 +7,13 @@ from pathlib import Path
 from dotenv import load_dotenv
 
 
+def _configured_path(project_root: Path, value: str) -> Path:
+    expanded = Path(os.path.expandvars(os.path.expanduser(value.strip())))
+    if not expanded.is_absolute():
+        expanded = project_root / expanded
+    return expanded.resolve()
+
+
 @dataclass(frozen=True)
 class Settings:
     project_root: Path
@@ -53,8 +60,14 @@ class Settings:
                     "16-Consolidado-Parametros-2026-07-04.xlsx"
                 ),
             ),
-            data_dir=root / os.getenv("REDOPT_DATA_DIR", "data"),
-            reports_dir=root / os.getenv("REDOPT_REPORTS_DIR", "reports"),
+            data_dir=_configured_path(
+                root,
+                os.getenv("REDOPT_DATA_DIR", "data"),
+            ),
+            reports_dir=_configured_path(
+                root,
+                os.getenv("REDOPT_REPORTS_DIR", "reports"),
+            ),
         )
 
     def ensure_directories(self) -> None:

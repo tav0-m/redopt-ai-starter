@@ -111,6 +111,11 @@ from redopt.processing.operations_supply import (
     build_operational_supply,
 )
 from redopt.processing.network import build_network_tables
+from redopt.storage import (
+    StorageMigrationError,
+    activate_migrated_data,
+    migrate_data_directory,
+)
 from redopt.validation.gtfs import validate_gtfs
 from redopt.validation.project_status import (
     ProjectStatusError,
@@ -258,6 +263,87 @@ def _destination_display_frame(frame: pd.DataFrame) -> pd.DataFrame:
             "is_primary_destination": "Principal",
         }
     )
+
+
+@app.command("migrate-data")
+def migrate_data(
+    destination: Path = typer.Option(
+        ...,
+        "--destination",
+        help="Nuevo directorio local para raw, interim y processed.",
+    ),
+    apply: bool = typer.Option(
+        False,
+        "--apply",
+        help="Copia y verifica los datos; sin esta opción solo informa el plan.",
+    ),
+) -> None:
+    settings = _settings()
+    try:
+        result = migrate_data_directory(
+            source_dir=settings.data_dir,
+            destination_dir=destination,
+            apply=apply,
+        )
+    except (StorageMigrationError, OSError, ValueError) as exc:
+        console.print(f"[red]No se pudo migrar el almacenamiento:[/red] {exc}")
+        raise typer.Exit(code=2) from None
+
+    table = Table(title="Migración de almacenamiento RedOpt AI")
+    table.add_column("Propiedad")
+    table.add_column("Resultado")
+    table.add_row("Origen", str(result.source_dir))
+    table.add_row("Destino", str(result.destination_dir))
+    table.add_row("Archivos", str(result.file_count))
+    table.add_row(
+        "Tamaño",
+        f"{result.total_bytes / (1024**3):.3f} GiB",
+    )
+    table.add_row("Excluidos", ", ".join(result.excluded_paths))
+    table.add_row("Copia aplicada", "Sí" if result.applied else "No")
+    table.add_row("SHA-256 verificado", "Sí" if result.verified else "No")
+    console.print(table)
+
+    quoted_destination = f'"{result.destination_dir}"'
+    if not result.applied:
+        console.print(
+            "[yellow]Simulación solamente.[/yellow] Para copiar y verificar:"
+        )
+        console.print(
+            "python -m redopt.cli migrate-data --destination "
+            f"{quoted_destination} --apply"
+        )
+        return
+
+    console.print(f"Manifiesto: {result.manifest_path}")
+    console.print("Para activar el nuevo almacenamiento:")
+    console.print(
+        "python -m redopt.cli activate-data-storage --destination "
+        f"{quoted_destination}"
+    )
+
+
+@app.command("activate-data-storage")
+def activate_data_storage(
+    destination: Path = typer.Option(
+        ...,
+        "--destination",
+        help="Directorio previamente creado por migrate-data --apply.",
+    ),
+) -> None:
+    settings = _settings()
+    try:
+        env_path = activate_migrated_data(
+            project_root=settings.project_root,
+            destination_dir=destination,
+        )
+    except (StorageMigrationError, OSError, ValueError) as exc:
+        console.print(f"[red]No se pudo activar el almacenamiento:[/red] {exc}")
+        raise typer.Exit(code=2) from None
+
+    console.print("[green]Almacenamiento activado y verificado.[/green]")
+    console.print(f"Configuración local: {env_path}")
+    console.print("Abre una terminal nueva antes de ejecutar el pipeline.")
 
 
 @app.command("project-status")

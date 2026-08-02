@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import io
+import shutil
 from pathlib import Path
 from zipfile import ZIP_DEFLATED, ZipFile
 
@@ -187,6 +188,47 @@ def test_failed_forced_download_preserves_previous_installation(
         )
 
     assert (result / "marker.txt").read_text(encoding="utf-8") == "ESTABLE"
+    assert (raw_dir / "gtfs_latest.zip").read_bytes() == previous_archive
+
+
+def test_failed_final_copy_restores_previous_archive_and_feed(
+    workspace_tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    responses = iter((_gtfs_zip("ESTABLE"), _gtfs_zip("NUEVO")))
+    monkeypatch.setattr(
+        "redopt.ingestion.gtfs.requests.get",
+        lambda *args, **kwargs: _FakeResponse(next(responses)),
+    )
+    raw_dir = workspace_tmp_path / "raw"
+    canonical_dir = download_and_extract_gtfs(
+        "https://example.com/gtfs.zip",
+        raw_dir,
+    )
+    previous_archive = (raw_dir / "gtfs_latest.zip").read_bytes()
+    original_copytree = shutil.copytree
+
+    def failing_copytree(source: Path, destination: Path, *args, **kwargs):
+        if Path(destination) == canonical_dir:
+            Path(destination).mkdir()
+            (Path(destination) / "partial.txt").write_text(
+                "incompleto",
+                encoding="utf-8",
+            )
+            raise OSError("fallo simulado")
+        return original_copytree(source, destination, *args, **kwargs)
+
+    monkeypatch.setattr("redopt.ingestion.gtfs.shutil.copytree", failing_copytree)
+
+    with pytest.raises(GtfsIngestionError, match="restauró"):
+        download_and_extract_gtfs(
+            "https://example.com/gtfs.zip",
+            raw_dir,
+            force=True,
+        )
+
+    assert (canonical_dir / "marker.txt").read_text(encoding="utf-8") == "ESTABLE"
+    assert not (canonical_dir / "partial.txt").exists()
     assert (raw_dir / "gtfs_latest.zip").read_bytes() == previous_archive
 
 

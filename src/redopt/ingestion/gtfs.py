@@ -239,7 +239,7 @@ def _promote_installation(
     archive_backup = archive_path.with_name(f".{archive_path.name}.backup-{suffix}")
     canonical_was_backed_up = False
     archive_was_backed_up = False
-    new_canonical_installed = False
+    canonical_install_started = False
     new_archive_installed = False
 
     try:
@@ -253,10 +253,13 @@ def _promote_installation(
         if canonical_dir.exists():
             canonical_dir.replace(canonical_backup)
             canonical_was_backed_up = True
-        staged_canonical_dir.replace(canonical_dir)
-        new_canonical_installed = True
+        canonical_install_started = True
+        # Copiar en el nombre final permite que Windows herede los permisos
+        # del directorio raw. Un rename desde un temporal conserva la ACL del
+        # creador y puede dejar el feed inaccesible para el usuario normal.
+        shutil.copytree(staged_canonical_dir, canonical_dir)
     except OSError as exc:
-        if new_canonical_installed and canonical_dir.exists():
+        if canonical_install_started and canonical_dir.exists():
             shutil.rmtree(canonical_dir)
         if canonical_was_backed_up and canonical_backup.exists():
             canonical_backup.replace(canonical_dir)
