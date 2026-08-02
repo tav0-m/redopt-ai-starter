@@ -553,6 +553,7 @@ reports/operational_supply_AAAA_MM_DD.json
 reports/route_supply_demand_AAAA_MM_recorrido_tipo_dia.json
 reports/network_kpis_AAAA_MM_AAAA_MM_DD_tipo_dia.json
 reports/network_exceptions_AAAA_MM_AAAA_MM_DD_tipo_dia.json
+reports/network_exception_reviews_AAAA_MM_AAAA_MM_DD_tipo_dia.json
 reports/route_variant_candidates_AAAA_MM_AAAA_MM_DD_tipo_dia.json
 reports/route_variant_decisions_AAAA_MM_AAAA_MM_DD_tipo_dia.json
 reports/route_variant_evidence_AAAA_MM_AAAA_MM_DD_tipo_dia.json
@@ -662,6 +663,51 @@ Invoke-Item ".\data\processed\network_exception_cases_2026_04_2026_04_13_laboral
 
 Después vuelve a ejecutar `project-status`; el control integral reconciliará
 filas, casos, prioridades y bloqueos de seguridad con los KPIs originales.
+
+### 19.1. Preparar la revisión humana de casos HIGH
+
+Sin modificar la oferta ni las homologaciones, sincroniza los casos de
+prioridad alta con un registro versionado:
+
+```powershell
+python -m redopt.cli prepare-exception-reviews --period 2026-04 --reference-date 2026-04-13 --day-type LABORAL
+```
+
+La cola se guarda en:
+
+```text
+config/network_exception_reviews.csv
+reports/network_exception_reviews_AAAA_MM_AAAA_MM_DD_tipo_dia.json
+```
+
+Para la corrida de abril contiene 49 casos activos: 29 exclusivamente
+nocturnos y 20 diurnos o mixtos. Cada fila incorpora responsable,
+`required_evidence` y una ventana de servicio, sin reducir artificialmente su
+prioridad original.
+
+Estados permitidos:
+
+- `PENDING`: investigación aún no iniciada.
+- `NEEDS_EVIDENCE`: un revisor confirmó que falta un respaldo específico.
+- `RESOLVED`: la causa fue corregida y documentada.
+- `ACCEPTED_LIMITATION`: se documentó una limitación conocida de la fuente.
+- `DISMISSED`: la evidencia demuestra que no corresponde tratarla como
+  excepción.
+
+Todo estado distinto de `PENDING` exige `reviewer`, `reviewed_at`,
+`evidence_reference` y `rationale`. Un cierre también necesita un
+`resolution_code`. Las columnas `operational_action_allowed` y
+`automatic_action_allowed` deben permanecer en `False`: cerrar una brecha de
+datos no autoriza por sí mismo cambios de flota, frecuencia u oferta.
+
+Abre el registro con:
+
+```powershell
+Invoke-Item ".\config\network_exception_reviews.csv"
+```
+
+Si los datos fuente cambian, el comando conserva la revisión y marca
+`case_evidence_changed=True`; esa fila debe revisarse nuevamente.
 
 ## 20. Auditar relaciones entre variantes
 

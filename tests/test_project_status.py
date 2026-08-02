@@ -577,7 +577,29 @@ def test_project_status_requires_audit_for_network_exceptions(
                 "MEDIUM": 1,
                 "LOW": 0,
             },
+            "high_priority_case_rows": 1,
             "operational_decision_ready_rows": 0,
+            "automatic_action_allowed": False,
+        },
+    )
+    config_dir = workspace_tmp_path / "config"
+    config_dir.mkdir(exist_ok=True)
+    (config_dir / "network_exception_reviews.csv").write_text(
+        "case_id,review_status\nEXC-TEST,PENDING\n",
+        encoding="utf-8",
+    )
+    _write_json(
+        reports_dir
+        / "network_exception_reviews_2026_04_2026_04_13_laboral.json",
+        {
+            "period": "2026-04",
+            "reference_date": "2026-04-13",
+            "day_type": "LABORAL",
+            "active_case_rows": 1,
+            "night_only_rows": 0,
+            "day_or_mixed_rows": 1,
+            "invalid_review_rows": 0,
+            "operational_action_allowed": False,
             "automatic_action_allowed": False,
         },
     )
@@ -599,8 +621,6 @@ def test_project_status_requires_audit_for_network_exceptions(
             "candidate_rows": 2,
         },
     )
-    config_dir = workspace_tmp_path / "config"
-    config_dir.mkdir(exist_ok=True)
     (
         config_dir / "route_variant_decisions.csv"
     ).write_text("decision_id\nVAR-TEST\n", encoding="utf-8")
@@ -709,6 +729,7 @@ def test_project_status_requires_audit_for_network_exceptions(
             token in str(check["key"])
             for token in (
                 "exceptions",
+                "exception_review",
                 "variants",
                 "variant_candidates",
                 "variant_decisions",
@@ -721,6 +742,10 @@ def test_project_status_requires_audit_for_network_exceptions(
     }
     assert audit_checks["alignment.exceptions_total_rows"] == "PASS"
     assert audit_checks["quality.exceptions_causes"] == "PASS"
+    assert (
+        audit_checks["governance.network_exception_review_coverage"]
+        == "PASS"
+    )
     assert (
         audit_checks["safety.variants_no_automatic_reassignment"]
         == "PASS"

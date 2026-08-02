@@ -64,6 +64,10 @@ from redopt.governance.evidence_requests import (
     EvidenceRequestError,
     prepare_evidence_requests,
 )
+from redopt.governance.exception_reviews import (
+    ExceptionReviewError,
+    prepare_exception_reviews,
+)
 from redopt.governance.variant_decisions import (
     VariantDecisionError,
     prepare_variant_decisions,
@@ -3262,6 +3266,117 @@ def audit_network_exceptions_command(
     console.print(f"CSV para revisión: {result.csv_path}")
     console.print(f"Casos Parquet: {result.case_output_path}")
     console.print(f"Casos CSV: {result.case_csv_path}")
+    console.print(f"Reporte: {result.report_path}")
+
+
+@app.command("prepare-exception-reviews")
+def prepare_exception_reviews_command(
+    day_type: str = typer.Option(
+        "LABORAL",
+        "--day-type",
+        help="LABORAL, SABADO o DOMINGO.",
+    ),
+    period: str = typer.Option(
+        "2026-04",
+        "--period",
+        help="Período AAAA-MM de los casos de excepción.",
+    ),
+    reference_date: str = typer.Option(
+        "2026-04-13",
+        "--reference-date",
+        help="Fecha AAAA-MM-DD de los casos de excepción.",
+    ),
+) -> None:
+    settings = _settings()
+    selected_period = period.strip()
+    try:
+        date.fromisoformat(f"{selected_period}-01")
+    except ValueError:
+        raise typer.BadParameter(
+            "--period debe usar el formato AAAA-MM."
+        ) from None
+    try:
+        selected_reference_date = date.fromisoformat(reference_date.strip())
+    except ValueError:
+        raise typer.BadParameter(
+            "--reference-date debe usar el formato AAAA-MM-DD."
+        ) from None
+    selected_day_type = (
+        day_type.strip()
+        .upper()
+        .replace("Á", "A")
+        .replace("É", "E")
+        .replace("Í", "I")
+        .replace("Ó", "O")
+        .replace("Ú", "U")
+    )
+    if selected_day_type not in {"LABORAL", "SABADO", "DOMINGO"}:
+        raise typer.BadParameter(
+            "--day-type debe ser LABORAL, SABADO o DOMINGO."
+        )
+
+    period_token = selected_period.replace("-", "_")
+    date_token = selected_reference_date.isoformat().replace("-", "_")
+    day_token = selected_day_type.lower()
+    case_path = settings.processed_dir / (
+        f"network_exception_cases_{period_token}_{date_token}_{day_token}.parquet"
+    )
+    review_path = settings.project_root / "config" / (
+        "network_exception_reviews.csv"
+    )
+    try:
+        result = prepare_exception_reviews(
+            case_path=case_path,
+            review_path=review_path,
+            reports_dir=settings.reports_dir,
+        )
+    except (ExceptionReviewError, OSError, ValueError) as exc:
+        console.print(
+            "[red]No se pudo preparar la revisión de excepciones:[/red] "
+            f"{exc}"
+        )
+        raise typer.Exit(code=2) from None
+
+    summary = Table(
+        title=(
+            f"Revisión humana de excepciones — {result.day_type} — "
+            f"{result.period} — {result.reference_date}"
+        )
+    )
+    summary.add_column("Métrica")
+    summary.add_column("Valor", justify="right")
+    summary.add_row("Casos HIGH activos", f"{result.active_case_rows:,}")
+    summary.add_row("Pendientes", f"{result.pending_rows:,}")
+    summary.add_row(
+        "Requieren evidencia",
+        f"{result.needs_evidence_rows:,}",
+    )
+    summary.add_row("Sólo nocturnos", f"{result.night_only_rows:,}")
+    summary.add_row("Diurnos o mixtos", f"{result.day_or_mixed_rows:,}")
+    summary.add_row("Revisiones inválidas", f"{result.invalid_review_rows:,}")
+    summary.add_row("Estado", result.status)
+    console.print(summary)
+
+    owners = Table(title="Responsables de evidencia")
+    owners.add_column("Responsable")
+    owners.add_column("Casos", justify="right")
+    owners.add_column("Nocturnos", justify="right")
+    owners.add_column("Subidas", justify="right")
+    owners.add_column("Salidas", justify="right")
+    for row in result.owner_summary:
+        owners.add_row(
+            str(row["review_owner"]),
+            f"{int(row['cases']):,}",
+            f"{int(row['night_only']):,}",
+            _format_number_es(row["average_boardings"]),
+            _format_number_es(row["scheduled_departures"]),
+        )
+    console.print(owners)
+    console.print(
+        "[yellow]La cola organiza investigación y evidencia; no autoriza "
+        "cambios de oferta ni reasignaciones automáticas.[/yellow]"
+    )
+    console.print(f"Registro versionado: {result.review_path}")
     console.print(f"Reporte: {result.report_path}")
 
 

@@ -1942,6 +1942,16 @@ def build_project_status(
         exception_report_path = (
             reports_dir / f"{exception_stem}.json"
         )
+        exception_review_path = (
+            project_root / "config" / "network_exception_reviews.csv"
+        )
+        exception_review_stem = (
+            f"network_exception_reviews_{period_token}_{date_token}_"
+            f"{day_token}"
+        )
+        exception_review_report_path = (
+            reports_dir / f"{exception_review_stem}.json"
+        )
         checks.file(
             "processed.network_exceptions",
             "procesados",
@@ -2106,6 +2116,117 @@ def build_project_status(
                     "automatic_action_allowed": False,
                 },
             )
+            checks.file(
+                "governance.network_exception_reviews",
+                "gobernanza",
+                exception_review_path,
+                "registro humano de excepciones",
+            )
+            review_report = _load_json(
+                exception_review_report_path,
+                checks,
+                key="report.network_exception_reviews",
+                label="reporte de revisión de excepciones",
+            )
+            if review_report:
+                for field, expected, key, label in (
+                    (
+                        "period",
+                        selected_period,
+                        "alignment.exception_reviews_period",
+                        "Período de revisión de excepciones",
+                    ),
+                    (
+                        "reference_date",
+                        selected_reference_date,
+                        "alignment.exception_reviews_date",
+                        "Fecha de revisión de excepciones",
+                    ),
+                    (
+                        "day_type",
+                        selected_day_type,
+                        "alignment.exception_reviews_day",
+                        "Tipo de día de revisión de excepciones",
+                    ),
+                ):
+                    _check_exact_value(
+                        checks,
+                        key=key,
+                        category="alineación",
+                        report=review_report,
+                        field=field,
+                        expected=str(expected),
+                        label=label,
+                    )
+                try:
+                    high_cases = int(
+                        exception_report.get("high_priority_case_rows")
+                    )
+                    active_reviews = int(
+                        review_report.get("active_case_rows")
+                    )
+                    night_reviews = int(
+                        review_report.get("night_only_rows")
+                    )
+                    day_reviews = int(
+                        review_report.get("day_or_mixed_rows")
+                    )
+                    invalid_reviews = int(
+                        review_report.get("invalid_review_rows")
+                    )
+                    operational_action = str(
+                        review_report.get("operational_action_allowed")
+                    ).casefold() == "true"
+                    automatic_review_action = str(
+                        review_report.get("automatic_action_allowed")
+                    ).casefold() == "true"
+                    valid_review_queue = (
+                        active_reviews == high_cases
+                        and night_reviews + day_reviews == active_reviews
+                        and invalid_reviews == 0
+                        and not operational_action
+                        and not automatic_review_action
+                    )
+                except (TypeError, ValueError):
+                    high_cases = -1
+                    active_reviews = -1
+                    night_reviews = -1
+                    day_reviews = -1
+                    invalid_reviews = -1
+                    operational_action = True
+                    automatic_review_action = True
+                    valid_review_queue = False
+                checks.add(
+                    "governance.network_exception_review_coverage",
+                    "gobernanza",
+                    "PASS" if valid_review_queue else "FAIL",
+                    (
+                        f"La cola cubre los {high_cases} casos HIGH; "
+                        f"{night_reviews} son sólo nocturnos y "
+                        f"{day_reviews} diurnos o mixtos."
+                        if valid_review_queue
+                        else (
+                            "La cola humana no cubre todos los casos HIGH "
+                            "o incumple sus bloqueos de seguridad."
+                        )
+                    ),
+                    actual={
+                        "high_priority_cases": high_cases,
+                        "active_reviews": active_reviews,
+                        "night_only": night_reviews,
+                        "day_or_mixed": day_reviews,
+                        "invalid_reviews": invalid_reviews,
+                        "operational_action_allowed": operational_action,
+                        "automatic_action_allowed": automatic_review_action,
+                    },
+                    expected={
+                        "active_reviews": "high_priority_cases",
+                        "night_plus_day": "active_reviews",
+                        "invalid_reviews": 0,
+                        "operational_action_allowed": False,
+                        "automatic_action_allowed": False,
+                    },
+                )
         _check_freshness(
             checks,
             key="freshness.network_exceptions_data",
@@ -2126,6 +2247,13 @@ def build_project_status(
             output_path=case_path,
             dependencies=[exception_path],
             label="Casos consolidados de excepciones",
+        )
+        _check_freshness(
+            checks,
+            key="freshness.network_exception_reviews",
+            output_path=exception_review_report_path,
+            dependencies=[case_path, exception_review_path],
+            label="Reporte de revisión humana de excepciones",
         )
         variant_stem = (
             f"route_variant_candidates_{period_token}_{date_token}_"
