@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import math
 import re
 from dataclasses import asdict, dataclass
 from pathlib import Path
@@ -15,6 +16,13 @@ from redopt.analysis.supply_demand import (
     _assign_periods,
     _period_catalog,
     _ratio,
+)
+from redopt.analysis.uncertainty import (
+    MEAN_CI_METHOD,
+    MEAN_CI_NOMINAL_COVERAGE_PCT,
+    MINIMUM_SERVICE_DAYS_FOR_MEAN_CI,
+    WIDE_MEAN_CI_RELATIVE_WIDTH_PCT,
+    student_t_critical_95,
 )
 
 NETWORK_KPI_SCHEMA = pa.schema(
@@ -38,12 +46,20 @@ NETWORK_KPI_SCHEMA = pa.schema(
         ("average_places_per_departure", pa.float64()),
         ("average_distance_km", pa.float64()),
         ("average_boardings", pa.float64()),
+        ("daily_boardings_std", pa.float64()),
+        ("average_boardings_standard_error", pa.float64()),
+        ("average_boardings_ci95_lower", pa.float64()),
+        ("average_boardings_ci95_upper", pa.float64()),
+        ("average_boardings_ci95_relative_width_pct", pa.float64()),
+        ("sampling_uncertainty_status", pa.string()),
         ("high_confidence_average_boardings", pa.float64()),
         ("high_confidence_demand_share_pct", pa.float64()),
         ("mapping_confidence", pa.string()),
         ("observed_service_days", pa.int16()),
         ("boardings_per_departure", pa.float64()),
         ("boarding_capacity_intensity_pct", pa.float64()),
+        ("boarding_capacity_intensity_ci95_lower_pct", pa.float64()),
+        ("boarding_capacity_intensity_ci95_upper_pct", pa.float64()),
         ("boardings_per_vehicle_km", pa.float64()),
         ("demand_without_scheduled_departures", pa.float64()),
         ("diagnostic_status", pa.string()),
@@ -95,6 +111,20 @@ class NetworkKpiResult:
     supply_without_observed_demand_rows: int
     inactive_rows: int
     active_current_gtfs_direction_coverage_pct: float
+    sampling_uncertainty_method: str
+    sampling_uncertainty_nominal_coverage_pct: float
+    sampling_uncertainty_minimum_service_days: int
+    sampling_uncertainty_eligible_rows: int
+    sampling_uncertainty_estimated_rows: int
+    sampling_uncertainty_zero_variance_rows: int
+    sampling_uncertainty_insufficient_days_rows: int
+    sampling_uncertainty_no_observed_demand_rows: int
+    sampling_uncertainty_wide_interval_threshold_pct: float
+    sampling_uncertainty_wide_interval_rows: int
+    sampling_uncertainty_median_relative_ci95_width_pct: float | None
+    empirical_calibration_available: bool
+    calibration_status: str
+    calibration_reason: str
     top_demand_without_supply: list[dict[str, object]]
     top_supply_without_observed_demand: list[dict[str, object]]
 
@@ -395,6 +425,7 @@ def build_network_kpis(
         raise NetworkKpiError(
             f"No hay etapas BUS o ZP para {selected_day_type}."
         )
+    stages["service_date"] = stages["service_date"].astype(str)
     service_dates = sorted(stages["service_date"].astype(str).unique())
     number_of_days = len(service_dates)
     if number_of_days == 0:
@@ -453,34 +484,100 @@ def build_network_kpis(
 
     period_catalog = _period_catalog(supply)
     mapped_stages = _assign_periods(mapped_stages, period_catalog)
-    demand = (
+    demand_group_columns = [
+        "route_id",
+        "direction_id",
+        "period_code",
+        "period_order",
+    ]
+    daily_demand = (
         mapped_stages.groupby(
-            [
-                "route_id",
-                "direction_id",
-                "period_code",
-                "period_order",
-            ],
+            [*demand_group_columns, "service_date"],
             as_index=False,
         )
         .agg(
-            total_boardings=("expanded_boardings", "sum"),
-            high_confidence_total_boardings=(
+            daily_boardings=("expanded_boardings", "sum"),
+            daily_high_confidence_boardings=(
                 "high_confidence_boardings",
                 "sum",
             ),
-            observed_service_days=("service_date", "nunique"),
         )
     )
-    demand["average_boardings"] = (
-        demand["total_boardings"] / number_of_days
+    demand_keys = daily_demand[demand_group_columns].drop_duplicates()
+    service_calendar = pd.DataFrame({"service_date": service_dates})
+    daily_panel = demand_keys.merge(service_calendar, how="cross").merge(
+        daily_demand,
+        on=[*demand_group_columns, "service_date"],
+        how="left",
+        validate="one_to_one",
     )
-    demand["high_confidence_average_boardings"] = (
-        demand["high_confidence_total_boardings"] / number_of_days
+    daily_value_columns = [
+        "daily_boardings",
+        "daily_high_confidence_boardings",
+    ]
+    daily_panel[daily_value_columns] = daily_panel[
+        daily_value_columns
+    ].fillna(0.0)
+    demand = (
+        daily_panel.groupby(demand_group_columns, as_index=False)
+        .agg(
+            average_boardings=("daily_boardings", "mean"),
+            daily_boardings_std=("daily_boardings", "std"),
+            high_confidence_average_boardings=(
+                "daily_high_confidence_boardings",
+                "mean",
+            ),
+            observed_service_days=(
+                "daily_boardings",
+                lambda values: int(values.gt(0).sum()),
+            ),
+        )
     )
-    demand = demand.drop(
-        columns=["total_boardings", "high_confidence_total_boardings"]
+    demand["average_boardings_standard_error"] = (
+        demand["daily_boardings_std"] / math.sqrt(number_of_days)
     )
+    demand["average_boardings_ci95_lower"] = float("nan")
+    demand["average_boardings_ci95_upper"] = float("nan")
+    demand["average_boardings_ci95_relative_width_pct"] = float("nan")
+    positive_demand = demand["average_boardings"].gt(0)
+    demand["sampling_uncertainty_status"] = "NO_OBSERVED_DEMAND"
+    demand.loc[
+        positive_demand,
+        "sampling_uncertainty_status",
+    ] = "INSUFFICIENT_SERVICE_DAYS"
+    if number_of_days >= MINIMUM_SERVICE_DAYS_FOR_MEAN_CI:
+        standard_error = demand["average_boardings_standard_error"]
+        margin = student_t_critical_95(number_of_days) * standard_error
+        lower = (demand["average_boardings"] - margin).clip(lower=0.0)
+        upper = demand["average_boardings"] + margin
+        demand.loc[
+            positive_demand,
+            "average_boardings_ci95_lower",
+        ] = lower.loc[positive_demand]
+        demand.loc[
+            positive_demand,
+            "average_boardings_ci95_upper",
+        ] = upper.loc[positive_demand]
+        demand.loc[
+            positive_demand,
+            "average_boardings_ci95_relative_width_pct",
+        ] = (
+            (upper - lower)
+            .div(demand["average_boardings"])
+            .mul(100)
+            .loc[positive_demand]
+        )
+        zero_variance = positive_demand & demand[
+            "daily_boardings_std"
+        ].fillna(0.0).abs().le(1e-9)
+        demand.loc[
+            positive_demand & ~zero_variance,
+            "sampling_uncertainty_status",
+        ] = "ESTIMATED"
+        demand.loc[
+            zero_variance,
+            "sampling_uncertainty_status",
+        ] = "ZERO_VARIANCE"
 
     scheduled = _aggregate_network_supply(supply)
     merged = scheduled.merge(
@@ -494,19 +591,9 @@ def build_network_kpis(
         how="left",
         validate="one_to_one",
     )
-    demand_keys = demand[
-        ["route_id", "direction_id", "period_code", "period_order"]
-    ]
-    unmatched_demand = demand_keys.merge(
-        scheduled[
-            ["route_id", "direction_id", "period_code", "period_order"]
-        ],
-        on=[
-            "route_id",
-            "direction_id",
-            "period_code",
-            "period_order",
-        ],
+    unmatched_demand = demand[demand_group_columns].merge(
+        scheduled[demand_group_columns],
+        on=demand_group_columns,
         how="left",
         indicator=True,
     )
@@ -530,6 +617,11 @@ def build_network_kpis(
     merged["observed_service_days"] = (
         merged["observed_service_days"].fillna(0).astype("int16")
     )
+    merged["sampling_uncertainty_status"] = (
+        merged["sampling_uncertainty_status"]
+        .fillna("NO_OBSERVED_DEMAND")
+        .astype("string")
+    )
     merged["boardings_per_departure"] = [
         _ratio(boardings, departures)
         for boardings, departures in zip(
@@ -550,6 +642,19 @@ def build_network_kpis(
             strict=True,
         )
     ]
+    positive_capacity = merged["scheduled_capacity_places"].where(
+        merged["scheduled_capacity_places"].gt(0)
+    )
+    merged["boarding_capacity_intensity_ci95_lower_pct"] = (
+        merged["average_boardings_ci95_lower"]
+        .div(positive_capacity)
+        .mul(100)
+    )
+    merged["boarding_capacity_intensity_ci95_upper_pct"] = (
+        merged["average_boardings_ci95_upper"]
+        .div(positive_capacity)
+        .mul(100)
+    )
     merged["boardings_per_vehicle_km"] = [
         _ratio(boardings, vehicle_km)
         for boardings, vehicle_km in zip(
@@ -591,10 +696,17 @@ def build_network_kpis(
         "average_places_per_departure",
         "average_distance_km",
         "average_boardings",
+        "daily_boardings_std",
+        "average_boardings_standard_error",
+        "average_boardings_ci95_lower",
+        "average_boardings_ci95_upper",
+        "average_boardings_ci95_relative_width_pct",
         "high_confidence_average_boardings",
         "high_confidence_demand_share_pct",
         "boardings_per_departure",
         "boarding_capacity_intensity_pct",
+        "boarding_capacity_intensity_ci95_lower_pct",
+        "boarding_capacity_intensity_ci95_upper_pct",
         "boardings_per_vehicle_km",
         "demand_without_scheduled_departures",
     ):
@@ -640,6 +752,16 @@ def build_network_kpis(
         "SUPPLY_WITHOUT_OBSERVED_BOARDINGS"
     )
     comparable = merged["diagnostic_status"].eq("COMPARABLE")
+    uncertainty_counts = merged[
+        "sampling_uncertainty_status"
+    ].value_counts()
+    uncertainty_eligible = merged["sampling_uncertainty_status"].isin(
+        ["ESTIMATED", "ZERO_VARIANCE"]
+    )
+    relative_width = merged.loc[
+        uncertainty_eligible,
+        "average_boardings_ci95_relative_width_pct",
+    ].dropna()
     result = NetworkKpiResult(
         stage_path=str(stage_path),
         crosswalk_path=str(crosswalk_path),
@@ -728,6 +850,46 @@ def build_network_kpis(
                 float(len(active_directions)),
             ),
             4,
+        ),
+        sampling_uncertainty_method=MEAN_CI_METHOD,
+        sampling_uncertainty_nominal_coverage_pct=(
+            MEAN_CI_NOMINAL_COVERAGE_PCT
+        ),
+        sampling_uncertainty_minimum_service_days=(
+            MINIMUM_SERVICE_DAYS_FOR_MEAN_CI
+        ),
+        sampling_uncertainty_eligible_rows=int(
+            uncertainty_eligible.sum()
+        ),
+        sampling_uncertainty_estimated_rows=int(
+            uncertainty_counts.get("ESTIMATED", 0)
+        ),
+        sampling_uncertainty_zero_variance_rows=int(
+            uncertainty_counts.get("ZERO_VARIANCE", 0)
+        ),
+        sampling_uncertainty_insufficient_days_rows=int(
+            uncertainty_counts.get("INSUFFICIENT_SERVICE_DAYS", 0)
+        ),
+        sampling_uncertainty_no_observed_demand_rows=int(
+            uncertainty_counts.get("NO_OBSERVED_DEMAND", 0)
+        ),
+        sampling_uncertainty_wide_interval_threshold_pct=(
+            WIDE_MEAN_CI_RELATIVE_WIDTH_PCT
+        ),
+        sampling_uncertainty_wide_interval_rows=int(
+            relative_width.gt(WIDE_MEAN_CI_RELATIVE_WIDTH_PCT).sum()
+        ),
+        sampling_uncertainty_median_relative_ci95_width_pct=(
+            None
+            if relative_width.empty
+            else round(float(relative_width.median()), 4)
+        ),
+        empirical_calibration_available=False,
+        calibration_status="NOT_EMPIRICALLY_CALIBRATED",
+        calibration_reason=(
+            "El intervalo cuantifica variabilidad muestral entre días, "
+            f"pero este reporte usa {number_of_days} días de un solo "
+            "período y no valida su cobertura en períodos futuros."
         ),
         top_demand_without_supply=_top_exceptions(
             merged,

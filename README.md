@@ -410,6 +410,19 @@ Genera la tabla recorrido–sentido–período para un tipo de día:
 python -m redopt.cli build-network-kpis --day-type LABORAL --period 2026-04 --reference-date 2026-04-13
 ```
 
+La tabla incluye un IC95 t de Student para la media diaria de abordajes y lo
+propaga al indicador de intensidad de capacidad. Las fechas sin demanda
+asignada se incorporan como cero dentro de cada fila observada, evitando
+subestimar la variabilidad por analizar sólo los días positivos. Con menos de
+cinco fechas, el estado es `INSUFFICIENT_SERVICE_DAYS` y no se publica el
+intervalo.
+
+Estos intervalos cuantifican incertidumbre muestral, pero todavía no están
+calibrados empíricamente fuera de muestra. `project-status` mantiene una
+advertencia hasta comparar la cobertura nominal del 95 % contra varios
+períodos futuros independientes. Por tanto, el límite superior o inferior no
+autoriza por sí solo cambios operacionales.
+
 Consulta los períodos con mayor intensidad de abordajes:
 
 ```powershell

@@ -121,6 +121,23 @@ def _write_healthy_project(path: Path) -> tuple[Path, Path]:
             "demand_mapping_coverage_pct": 99.0,
             "high_confidence_share_of_mapped_demand_pct": 98.0,
             "active_current_gtfs_direction_coverage_pct": 99.0,
+            "service_dates": [
+                "2026-04-13",
+                "2026-04-14",
+                "2026-04-15",
+                "2026-04-16",
+                "2026-04-17",
+            ],
+            "output_rows": 10,
+            "sampling_uncertainty_method": "STUDENT_T_MEAN_CI_95",
+            "sampling_uncertainty_nominal_coverage_pct": 95.0,
+            "sampling_uncertainty_minimum_service_days": 5,
+            "sampling_uncertainty_eligible_rows": 8,
+            "sampling_uncertainty_estimated_rows": 7,
+            "sampling_uncertainty_zero_variance_rows": 1,
+            "sampling_uncertainty_insufficient_days_rows": 0,
+            "sampling_uncertainty_no_observed_demand_rows": 2,
+            "empirical_calibration_available": False,
             "demand_without_supply_rows": 0,
             "supply_without_observed_demand_rows": 0,
         },
@@ -188,6 +205,51 @@ def test_project_status_fails_when_required_artifact_is_missing(
         if check["status"] == "FAIL"
     }
     assert failed_keys == {"processed.od"}
+
+
+def test_project_status_requires_network_uncertainty_contract(
+    workspace_tmp_path: Path,
+) -> None:
+    data_dir, reports_dir = _write_healthy_project(workspace_tmp_path)
+    report_path = (
+        reports_dir / "network_kpis_2026_04_2026_04_13_laboral.json"
+    )
+    report = json.loads(report_path.read_text(encoding="utf-8"))
+    report.pop("sampling_uncertainty_method")
+    _write_json(report_path, report)
+
+    result = build_project_status(
+        project_root=workspace_tmp_path,
+        data_dir=data_dir,
+        reports_dir=reports_dir,
+        period="2026-04",
+        reference_date="2026-04-13",
+        day_type="LABORAL",
+    )
+
+    checks = {check["key"]: check for check in result.checks}
+    assert checks["model.network_sampling_uncertainty"]["status"] == "FAIL"
+
+
+def test_project_status_warns_when_intervals_are_not_calibrated(
+    workspace_tmp_path: Path,
+) -> None:
+    data_dir, reports_dir = _write_healthy_project(workspace_tmp_path)
+
+    result = build_project_status(
+        project_root=workspace_tmp_path,
+        data_dir=data_dir,
+        reports_dir=reports_dir,
+        period="2026-04",
+        reference_date="2026-04-13",
+        day_type="LABORAL",
+    )
+
+    checks = {check["key"]: check for check in result.checks}
+    assert (
+        checks["model.network_uncertainty_calibration"]["status"]
+        == "WARN"
+    )
 
 
 def test_project_status_warns_for_low_route_sequence_coverage(

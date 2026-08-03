@@ -288,10 +288,16 @@ día y snapshot de oferta. Además de las métricas del cruce individual, incluy
 | destination | Destino principal del recorrido-sentido |
 | technical_services | Cantidad de códigos TS cuya oferta se agregó |
 | observed_service_days | Fechas con al menos un abordaje asignado a la fila |
+| daily_boardings_std | Desviación estándar muestral de abordajes diarios, incluyendo ceros en fechas sin demanda asignada |
+| average_boardings_standard_error | Error estándar de la media diaria |
+| average_boardings_ci95_lower / average_boardings_ci95_upper | Intervalo t bilateral preliminar al 95 % para la media diaria |
+| average_boardings_ci95_relative_width_pct | Ancho del IC95 relativo a la media; valores altos indican baja precisión |
+| sampling_uncertainty_status | `ESTIMATED`, `ZERO_VARIANCE`, `INSUFFICIENT_SERVICE_DAYS` o `NO_OBSERVED_DEMAND` |
 | high_confidence_average_boardings | Demanda vinculada por clave directa del snapshot |
 | high_confidence_demand_share_pct | Participación de demanda con vínculo directo |
 | mapping_confidence | `HIGH`, `MIXED`, `LOW` o `NO_OBSERVED_DEMAND` |
 | diagnostic_status | Estado de comparabilidad entre demanda y oferta |
+| boarding_capacity_intensity_ci95_lower_pct / boarding_capacity_intensity_ci95_upper_pct | Propagación del IC95 de demanda a la intensidad, manteniendo fija la oferta programada |
 
 `HIGH` exige que toda la demanda de la fila provenga de
 `PARAMETERS_EXACT` o `PARAMETERS_EXTENDED`. `MIXED` combina esos métodos con
@@ -308,6 +314,12 @@ Estados de diagnóstico:
 
 Las excepciones se conservan en el Parquet y se resumen en el reporte JSON.
 No deben imputarse como sobreoferta o suboferta sin una auditoría adicional.
+
+El IC95 usa la distribución diaria dentro del período y una t de Student. Se
+publica desde cinco fechas de servicio. Es un intervalo de la **media de
+abordajes**, no un intervalo predictivo de un bus ni una garantía de cobertura.
+El reporte declara `empirical_calibration_available=false` hasta que existan
+varios períodos futuros independientes para medir cobertura fuera de muestra.
 
 ## route_load_profile_AAAA_MM_recorrido_tipo_dia.parquet
 

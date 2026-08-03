@@ -3021,6 +3021,32 @@ def build_network_kpis_command(
             + "%"
         ),
     )
+    summary.add_row(
+        "IC95 t de demanda elegibles",
+        (
+            f"{result.sampling_uncertainty_eligible_rows:,} / "
+            f"{result.output_rows:,} filas"
+        ),
+    )
+    summary.add_row(
+        "IC95 con ancho relativo > 50%",
+        f"{result.sampling_uncertainty_wide_interval_rows:,} filas",
+    )
+    summary.add_row(
+        "Ancho relativo mediano IC95",
+        (
+            "N/D"
+            if result.sampling_uncertainty_median_relative_ci95_width_pct
+            is None
+            else (
+                _format_number_es(
+                    result.sampling_uncertainty_median_relative_ci95_width_pct,
+                    2,
+                )
+                + "%"
+            )
+        ),
+    )
     console.print(summary)
     console.print(
         f"GTFS temporal: {snapshot.feed_version} "
@@ -3031,6 +3057,12 @@ def build_network_kpis_command(
     )
     console.print(f"Parquet: {result.output_path}")
     console.print(f"Reporte: {result.report_path}")
+    if not result.empirical_calibration_available:
+        console.print(
+            "[yellow]Calibración pendiente: los IC95 cuantifican "
+            "variabilidad entre días, pero aún no validan cobertura "
+            "fuera de muestra.[/yellow]"
+        )
     console.print(
         "Siguiente consulta: python -m redopt.cli network-ranking "
         "--metric intensity --order high --top 20"

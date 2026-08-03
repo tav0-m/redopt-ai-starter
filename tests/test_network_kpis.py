@@ -19,50 +19,86 @@ def _write_network_inputs(
     supply_path = path / "supply.parquet"
     catalog_path = path / "route_catalog.csv"
 
-    pd.DataFrame(
-        [
+    stage_rows = [
+        {
+            "service_date": "2026-04-13",
+            "day_type": "LABORAL",
+            "mode": "BUS",
+            "technical_service_code": "T100 C0 00I",
+            "half_hour_index": 14,
+            "expanded_boardings": 120.0,
+        },
+        {
+            "service_date": "2026-04-14",
+            "day_type": "LABORAL",
+            "mode": "BUS",
+            "technical_service_code": "T100 C0 00I",
+            "half_hour_index": 14,
+            "expanded_boardings": 80.0,
+        },
+        {
+            "service_date": "2026-04-13",
+            "day_type": "LABORAL",
+            "mode": "ZP",
+            "technical_service_code": "T200 C0 00I",
+            "half_hour_index": 16,
+            "expanded_boardings": 300.0,
+        },
+        {
+            "service_date": "2026-04-14",
+            "day_type": "LABORAL",
+            "mode": "ZP",
+            "technical_service_code": "T200 C0 00I",
+            "half_hour_index": 16,
+            "expanded_boardings": 300.0,
+        },
+        {
+            "service_date": "2026-04-13",
+            "day_type": "LABORAL",
+            "mode": "BUS",
+            "technical_service_code": "T999 C0 00I",
+            "half_hour_index": 16,
+            "expanded_boardings": 10.0,
+        },
+    ]
+    for service_date in ("2026-04-15", "2026-04-16", "2026-04-17"):
+        stage_rows.extend(
+            [
+                {
+                    "service_date": service_date,
+                    "day_type": "LABORAL",
+                    "mode": "BUS",
+                    "technical_service_code": "T100 C0 00I",
+                    "half_hour_index": 14,
+                    "expanded_boardings": 100.0,
+                },
+                {
+                    "service_date": service_date,
+                    "day_type": "LABORAL",
+                    "mode": "ZP",
+                    "technical_service_code": "T200 C0 00I",
+                    "half_hour_index": 16,
+                    "expanded_boardings": 300.0,
+                },
+            ]
+        )
+    for service_date in (
+        "2026-04-14",
+        "2026-04-15",
+        "2026-04-16",
+        "2026-04-17",
+    ):
+        stage_rows.append(
             {
-                "service_date": "2026-04-13",
-                "day_type": "LABORAL",
-                "mode": "BUS",
-                "technical_service_code": "T100 C0 00I",
-                "half_hour_index": 14,
-                "expanded_boardings": 120.0,
-            },
-            {
-                "service_date": "2026-04-14",
-                "day_type": "LABORAL",
-                "mode": "BUS",
-                "technical_service_code": "T100 C0 00I",
-                "half_hour_index": 14,
-                "expanded_boardings": 80.0,
-            },
-            {
-                "service_date": "2026-04-13",
-                "day_type": "LABORAL",
-                "mode": "ZP",
-                "technical_service_code": "T200 C0 00I",
-                "half_hour_index": 16,
-                "expanded_boardings": 300.0,
-            },
-            {
-                "service_date": "2026-04-14",
-                "day_type": "LABORAL",
-                "mode": "ZP",
-                "technical_service_code": "T200 C0 00I",
-                "half_hour_index": 16,
-                "expanded_boardings": 300.0,
-            },
-            {
-                "service_date": "2026-04-13",
+                "service_date": service_date,
                 "day_type": "LABORAL",
                 "mode": "BUS",
                 "technical_service_code": "T999 C0 00I",
                 "half_hour_index": 16,
-                "expanded_boardings": 20.0,
-            },
-        ]
-    ).to_parquet(stage_path, index=False)
+                "expanded_boardings": 10.0,
+            }
+        )
+    pd.DataFrame(stage_rows).to_parquet(stage_path, index=False)
     pd.DataFrame(
         [
             {
@@ -164,6 +200,16 @@ def test_build_network_kpis_preserves_coverage_and_granularity(
 
     kpis = pd.read_parquet(result.output_path).set_index("route_id")
     assert kpis.loc["100", "average_boardings"] == 100.0
+    assert kpis.loc["100", "sampling_uncertainty_status"] == "ESTIMATED"
+    assert kpis.loc["100", "daily_boardings_std"] == 14.1421
+    assert kpis.loc["100", "average_boardings_ci95_lower"] == 82.4402
+    assert kpis.loc["100", "average_boardings_ci95_upper"] == 117.5598
+    assert (
+        kpis.loc["200", "sampling_uncertainty_status"]
+        == "ZERO_VARIANCE"
+    )
+    assert kpis.loc["200", "average_boardings_ci95_lower"] == 300.0
+    assert kpis.loc["200", "average_boardings_ci95_upper"] == 300.0
     assert kpis.loc[
         "100", "boarding_capacity_intensity_pct"
     ] == 10.0
@@ -174,7 +220,18 @@ def test_build_network_kpis_preserves_coverage_and_granularity(
     report = json.loads(
         Path(result.report_path).read_text(encoding="utf-8")
     )
-    assert report["service_dates"] == ["2026-04-13", "2026-04-14"]
+    assert report["service_dates"] == [
+        "2026-04-13",
+        "2026-04-14",
+        "2026-04-15",
+        "2026-04-16",
+        "2026-04-17",
+    ]
+    assert report["sampling_uncertainty_eligible_rows"] == 2
+    assert report["sampling_uncertainty_estimated_rows"] == 1
+    assert report["sampling_uncertainty_zero_variance_rows"] == 1
+    assert report["empirical_calibration_available"] is False
+    assert report["calibration_status"] == "NOT_EMPIRICALLY_CALIBRATED"
 
 
 def test_rank_network_kpis_supports_high_and_low_order(

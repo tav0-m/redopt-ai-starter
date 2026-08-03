@@ -1224,6 +1224,142 @@ def _check_network_exceptions(
         )
 
 
+def _check_network_uncertainty(
+    checks: _Checks,
+    report: dict[str, object],
+) -> None:
+    method = report.get("sampling_uncertainty_method")
+    service_dates = report.get("service_dates")
+    try:
+        minimum_days = int(
+            report["sampling_uncertainty_minimum_service_days"]
+        )
+        nominal_coverage = float(
+            report["sampling_uncertainty_nominal_coverage_pct"]
+        )
+        eligible_rows = int(
+            report["sampling_uncertainty_eligible_rows"]
+        )
+        estimated_rows = int(
+            report["sampling_uncertainty_estimated_rows"]
+        )
+        zero_variance_rows = int(
+            report["sampling_uncertainty_zero_variance_rows"]
+        )
+        insufficient_rows = int(
+            report["sampling_uncertainty_insufficient_days_rows"]
+        )
+        no_demand_rows = int(
+            report["sampling_uncertainty_no_observed_demand_rows"]
+        )
+        output_rows = int(report["output_rows"])
+    except (KeyError, TypeError, ValueError):
+        checks.add(
+            "model.network_sampling_uncertainty",
+            "modelado",
+            "FAIL",
+            "El reporte de red no contiene el contrato de incertidumbre.",
+            actual=method,
+            expected="STUDENT_T_MEAN_CI_95 con conteos válidos",
+        )
+        return
+
+    service_days = len(service_dates) if isinstance(service_dates, list) else 0
+    method_is_valid = (
+        method == "STUDENT_T_MEAN_CI_95"
+        and math.isclose(nominal_coverage, 95.0)
+        and minimum_days >= 2
+    )
+    enough_days = service_days >= minimum_days
+    intervals_available = eligible_rows > 0
+    if not method_is_valid:
+        uncertainty_status = "FAIL"
+    elif enough_days and intervals_available:
+        uncertainty_status = "PASS"
+    else:
+        uncertainty_status = "WARN"
+    checks.add(
+        "model.network_sampling_uncertainty",
+        "modelado",
+        uncertainty_status,
+        (
+            "El contrato del IC95 de demanda es inválido."
+            if uncertainty_status == "FAIL"
+            else (
+                f"IC95 t de la media disponible para {eligible_rows} "
+                f"filas con {service_days} días."
+                if uncertainty_status == "PASS"
+                else (
+                    "La incertidumbre muestral no está disponible para "
+                    "filas elegibles o no alcanza el mínimo de días."
+                )
+            )
+        ),
+        actual={
+            "method": method,
+            "nominal_coverage_pct": nominal_coverage,
+            "service_days": service_days,
+            "eligible_rows": eligible_rows,
+        },
+        expected={
+            "method": "STUDENT_T_MEAN_CI_95",
+            "nominal_coverage_pct": 95.0,
+            "minimum_service_days": minimum_days,
+            "eligible_rows": "> 0",
+        },
+    )
+
+    count_contract_is_valid = (
+        eligible_rows == estimated_rows + zero_variance_rows
+        and output_rows
+        == eligible_rows + insufficient_rows + no_demand_rows
+    )
+    checks.add(
+        "quality.network_uncertainty_contract",
+        "calidad",
+        "PASS" if count_contract_is_valid else "FAIL",
+        (
+            "Los estados de incertidumbre cubren todas las filas del KPI."
+            if count_contract_is_valid
+            else "Los conteos de incertidumbre no reconcilian con el KPI."
+        ),
+        actual={
+            "output_rows": output_rows,
+            "eligible_rows": eligible_rows,
+            "insufficient_rows": insufficient_rows,
+            "no_demand_rows": no_demand_rows,
+        },
+        expected="conteos reconciliados",
+    )
+
+    calibration_available = report.get(
+        "empirical_calibration_available"
+    )
+    if isinstance(calibration_available, bool):
+        calibration_status = "PASS" if calibration_available else "WARN"
+        calibration_message = (
+            "La cobertura de los intervalos fue calibrada empíricamente."
+            if calibration_available
+            else (
+                "Los IC95 son preliminares: falta validar su cobertura en "
+                "períodos futuros fuera de muestra."
+            )
+        )
+    else:
+        calibration_status = "FAIL"
+        calibration_message = (
+            "El reporte no declara si existe calibración empírica."
+        )
+    checks.add(
+        "model.network_uncertainty_calibration",
+        "modelado",
+        calibration_status,
+        calibration_message,
+        actual=calibration_available,
+        expected=True,
+    )
+
+
 def build_project_status(
     *,
     project_root: Path,
@@ -1900,6 +2036,7 @@ def build_project_status(
             "Cobertura de sentidos activos en GTFS",
             MIN_ACTIVE_GTFS_DIRECTION_COVERAGE_PCT,
         )
+        _check_network_uncertainty(checks, network_report)
         _check_network_exceptions(checks, network_report)
 
     _check_freshness(
