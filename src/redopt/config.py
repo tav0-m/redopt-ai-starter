@@ -8,7 +8,7 @@ from dotenv import load_dotenv
 
 
 def _configured_path(project_root: Path, value: str) -> Path:
-    expanded = Path(os.path.expandvars(os.path.expanduser(value.strip())))
+    expanded = Path(os.path.expandvars(value.strip())).expanduser()
     if not expanded.is_absolute():
         expanded = project_root / expanded
     return expanded.resolve()
@@ -36,7 +36,7 @@ class Settings:
         return self.data_dir / "processed"
 
     @classmethod
-    def load(cls, project_root: Path | None = None) -> "Settings":
+    def load(cls, project_root: Path | None = None) -> Settings:
         root = (project_root or Path.cwd()).resolve()
         load_dotenv(root / ".env")
 

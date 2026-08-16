@@ -19,14 +19,21 @@ from redopt.analysis.cyclic_profiles import (
 from redopt.analysis.route_demand import (
     _available_route_text,
     _destination_lookup,
-    _normalise_token,
-    _safe_report_token,
 )
 from redopt.analysis.supply_demand import (
     _assign_periods,
     _period_catalog,
     _ratio,
 )
+from redopt.analysis.uncertainty import (
+    MEAN_CI_METHOD,
+    MEAN_CI_NOMINAL_COVERAGE_PCT,
+    MINIMUM_SERVICE_DAYS_FOR_MEAN_CI,
+    WIDE_MEAN_CI_RELATIVE_WIDTH_PCT,
+    summarize_nonnegative_mean_ci95,
+)
+from redopt.artifacts import ProfileScope
+from redopt.utils import normalise_token
 
 LOAD_PROFILE_SCHEMA = pa.schema(
     [
@@ -62,10 +69,26 @@ LOAD_PROFILE_SCHEMA = pa.schema(
         ("average_boardings_at_from_stop", pa.float64()),
         ("average_alightings_at_from_stop", pa.float64()),
         ("average_passenger_crossings_per_day", pa.float64()),
+        ("daily_passenger_crossings_std", pa.float64()),
+        ("average_passenger_crossings_standard_error", pa.float64()),
+        ("average_passenger_crossings_ci95_lower", pa.float64()),
+        ("average_passenger_crossings_ci95_upper", pa.float64()),
+        (
+            "average_passenger_crossings_ci95_relative_width_pct",
+            pa.float64(),
+        ),
+        ("sampling_uncertainty_status", pa.string()),
+        ("sampling_uncertainty_method", pa.string()),
+        ("empirical_calibration_available", pa.bool_()),
+        ("calibration_status", pa.string()),
         ("scheduled_departures", pa.float64()),
         ("average_places_per_departure", pa.float64()),
         ("estimated_passengers_per_departure", pa.float64()),
+        ("estimated_passengers_per_departure_ci95_lower", pa.float64()),
+        ("estimated_passengers_per_departure_ci95_upper", pa.float64()),
         ("estimated_load_factor_pct", pa.float64()),
+        ("estimated_load_factor_ci95_lower_pct", pa.float64()),
+        ("estimated_load_factor_ci95_upper_pct", pa.float64()),
         ("diagnostic_status", pa.string()),
     ]
 )
@@ -104,6 +127,20 @@ class RouteLoadProfileResult:
     cut_sensitivity_max_coverage_delta_pct: float
     output_rows: int
     maximum_balance_error: float
+    sampling_uncertainty_method: str
+    sampling_uncertainty_nominal_coverage_pct: float
+    sampling_uncertainty_minimum_service_days: int
+    sampling_uncertainty_eligible_rows: int
+    sampling_uncertainty_estimated_rows: int
+    sampling_uncertainty_zero_variance_rows: int
+    sampling_uncertainty_insufficient_days_rows: int
+    sampling_uncertainty_no_mapped_passenger_rows: int
+    sampling_uncertainty_wide_interval_threshold_pct: float
+    sampling_uncertainty_wide_interval_rows: int
+    sampling_uncertainty_median_relative_ci95_width_pct: float | None
+    empirical_calibration_available: bool
+    calibration_status: str
+    calibration_reason: str
     directions: list[dict[str, object]]
 
 
@@ -658,6 +695,44 @@ def _aggregate_supply(supply: pd.DataFrame) -> pd.DataFrame:
     )
 
 
+def _profile_flow_arrays(
+    *,
+    stop_count: int,
+    period_flow_values: list[tuple[int, int, float]],
+    is_circular: bool,
+) -> tuple[list[float], list[float], list[float], float]:
+    if is_circular:
+        try:
+            cyclic = build_cyclic_flow_arrays(
+                stop_count,
+                period_flow_values,
+            )
+        except CyclicProfileError as exc:
+            raise LoadProfileError(str(exc)) from None
+        return (
+            list(cyclic.boardings),
+            list(cyclic.alightings),
+            list(cyclic.segment_loads),
+            cyclic.maximum_conservation_error,
+        )
+
+    difference = [0.0] * stop_count
+    boardings = [0.0] * stop_count
+    alightings = [0.0] * stop_count
+    for origin_index, destination_index, value in period_flow_values:
+        difference[origin_index] += value
+        difference[destination_index] -= value
+        boardings[origin_index] += value
+        alightings[destination_index] += value
+    load = 0.0
+    segment_loads = []
+    for segment_index in range(stop_count - 1):
+        load += difference[segment_index]
+        segment_loads.append(load)
+    final_balance = load + difference[-1]
+    return boardings, alightings, segment_loads, abs(final_balance)
+
+
 def _build_direction_profile(
     od: pd.DataFrame,
     supply: pd.DataFrame,
@@ -667,7 +742,7 @@ def _build_direction_profile(
     period: str,
     reference_date: str,
     day_type: str,
-    service_days: int,
+    service_dates: list[str],
     route_id: str,
     destination: str,
     sequence_coverage_pct: float,
@@ -677,7 +752,14 @@ def _build_direction_profile(
     linear_baseline_sequence_coverage_pct: float,
     cut_sensitivity_max_coverage_delta_pct: float,
 ) -> tuple[pd.DataFrame, float, list[dict[str, object]]]:
+    service_dates = [str(value) for value in service_dates]
+    service_days = len(service_dates)
+    if service_days == 0:
+        raise LoadProfileError(
+            "No hay fechas de servicio para estimar el perfil."
+        )
     selected = od.copy()
+    selected["service_date"] = selected["service_date"].astype(str)
     keys = list(
         zip(
             selected["boarding_stop_id"].astype(str),
@@ -728,50 +810,59 @@ def _build_direction_profile(
             grouped["period_code"].eq(supply_row.period_code)
             & grouped["period_order"].eq(supply_row.period_order)
         ]
-        period_flow_values = [
-            (
-                int(flow.origin_index),
-                int(flow.destination_index),
-                float(flow.expanded_passenger_trips) / service_days,
-            )
-            for flow in period_flows.itertuples(index=False)
-        ]
-        if is_circular:
-            try:
-                cyclic = build_cyclic_flow_arrays(
-                    stop_count,
-                    period_flow_values,
+        daily_boardings: list[list[float]] = []
+        daily_alightings: list[list[float]] = []
+        daily_segment_loads: list[list[float]] = []
+        for service_date in service_dates:
+            date_flows = period_flows.loc[
+                period_flows["service_date"].eq(service_date)
+            ]
+            period_flow_values = [
+                (
+                    int(flow.origin_index),
+                    int(flow.destination_index),
+                    float(flow.expanded_passenger_trips),
                 )
-            except CyclicProfileError as exc:
-                raise LoadProfileError(str(exc)) from None
-            boardings = list(cyclic.boardings)
-            alightings = list(cyclic.alightings)
-            segment_loads = list(cyclic.segment_loads)
-            balance_errors.append(
-                cyclic.maximum_conservation_error
+                for flow in date_flows.itertuples(index=False)
+            ]
+            (
+                date_boardings,
+                date_alightings,
+                date_segment_loads,
+                date_balance_error,
+            ) = _profile_flow_arrays(
+                stop_count=stop_count,
+                period_flow_values=period_flow_values,
+                is_circular=is_circular,
             )
-        else:
-            difference = [0.0] * stop_count
-            boardings = [0.0] * stop_count
-            alightings = [0.0] * stop_count
-            for (
-                origin_index,
-                destination_index,
-                value,
-            ) in period_flow_values:
-                difference[origin_index] += value
-                difference[destination_index] -= value
-                boardings[origin_index] += value
-                alightings[destination_index] += value
-            load = 0.0
-            segment_loads = []
-            for segment_index in range(stop_count - 1):
-                load += difference[segment_index]
-                segment_loads.append(load)
-            final_balance = load + difference[-1]
-            balance_errors.append(abs(final_balance))
+            daily_boardings.append(date_boardings)
+            daily_alightings.append(date_alightings)
+            daily_segment_loads.append(date_segment_loads)
+            balance_errors.append(date_balance_error)
+
+        segment_count = stop_count if is_circular else stop_count - 1
+        boardings = [
+            sum(values[index] for values in daily_boardings) / service_days
+            for index in range(stop_count)
+        ]
+        alightings = [
+            sum(values[index] for values in daily_alightings) / service_days
+            for index in range(stop_count)
+        ]
+        segment_summaries = [
+            summarize_nonnegative_mean_ci95(
+                [
+                    values[segment_index]
+                    for values in daily_segment_loads
+                ],
+                no_signal_status="NO_MAPPED_PASSENGERS",
+            )
+            for segment_index in range(segment_count)
+        ]
+        segment_loads = [summary.mean for summary in segment_summaries]
 
         for segment_index, load in enumerate(segment_loads):
+            uncertainty = segment_summaries[segment_index]
             to_index = (
                 (segment_index + 1) % stop_count
                 if is_circular
@@ -834,6 +925,25 @@ def _build_direction_profile(
                         segment_index
                     ],
                     "average_passenger_crossings_per_day": load,
+                    "daily_passenger_crossings_std": (
+                        uncertainty.sample_std
+                    ),
+                    "average_passenger_crossings_standard_error": (
+                        uncertainty.standard_error
+                    ),
+                    "average_passenger_crossings_ci95_lower": (
+                        uncertainty.lower
+                    ),
+                    "average_passenger_crossings_ci95_upper": (
+                        uncertainty.upper
+                    ),
+                    "average_passenger_crossings_ci95_relative_width_pct": (
+                        uncertainty.relative_width_pct
+                    ),
+                    "sampling_uncertainty_status": uncertainty.status,
+                    "sampling_uncertainty_method": MEAN_CI_METHOD,
+                    "empirical_calibration_available": False,
+                    "calibration_status": "NOT_EMPIRICALLY_CALIBRATED",
                     "scheduled_departures": departures,
                     "average_places_per_departure": _ratio(
                         capacity,
@@ -843,8 +953,28 @@ def _build_direction_profile(
                         load,
                         departures,
                     ),
+                    "estimated_passengers_per_departure_ci95_lower": (
+                        None
+                        if uncertainty.lower is None or departures <= 0
+                        else uncertainty.lower / departures
+                    ),
+                    "estimated_passengers_per_departure_ci95_upper": (
+                        None
+                        if uncertainty.upper is None or departures <= 0
+                        else uncertainty.upper / departures
+                    ),
                     "estimated_load_factor_pct": (
                         None if capacity <= 0 else load / capacity * 100
+                    ),
+                    "estimated_load_factor_ci95_lower_pct": (
+                        None
+                        if uncertainty.lower is None or capacity <= 0
+                        else uncertainty.lower / capacity * 100
+                    ),
+                    "estimated_load_factor_ci95_upper_pct": (
+                        None
+                        if uncertainty.upper is None or capacity <= 0
+                        else uncertainty.upper / capacity * 100
                     ),
                     "diagnostic_status": diagnostic_status,
                 }
@@ -855,6 +985,7 @@ def _build_direction_profile(
                 key=segment_loads.__getitem__,
             )
             peak_load = segment_loads[peak_index]
+            peak_uncertainty = segment_summaries[peak_index]
             peak_to_index = (
                 (peak_index + 1) % stop_count
                 if is_circular
@@ -875,6 +1006,19 @@ def _build_direction_profile(
                         peak_load,
                         4,
                     ),
+                    "average_passenger_crossings_ci95_lower": (
+                        None
+                        if peak_uncertainty.lower is None
+                        else round(peak_uncertainty.lower, 4)
+                    ),
+                    "average_passenger_crossings_ci95_upper": (
+                        None
+                        if peak_uncertainty.upper is None
+                        else round(peak_uncertainty.upper, 4)
+                    ),
+                    "sampling_uncertainty_status": (
+                        peak_uncertainty.status
+                    ),
                     "scheduled_departures": round(
                         float(supply_row.scheduled_departures),
                         4,
@@ -893,6 +1037,32 @@ def _build_direction_profile(
                         if supply_row.scheduled_capacity_places <= 0
                         else round(
                             peak_load
+                            / float(
+                                supply_row.scheduled_capacity_places
+                            )
+                            * 100,
+                            4,
+                        )
+                    ),
+                    "estimated_load_factor_ci95_lower_pct": (
+                        None
+                        if peak_uncertainty.lower is None
+                        or supply_row.scheduled_capacity_places <= 0
+                        else round(
+                            peak_uncertainty.lower
+                            / float(
+                                supply_row.scheduled_capacity_places
+                            )
+                            * 100,
+                            4,
+                        )
+                    ),
+                    "estimated_load_factor_ci95_upper_pct": (
+                        None
+                        if peak_uncertainty.upper is None
+                        or supply_row.scheduled_capacity_places <= 0
+                        else round(
+                            peak_uncertainty.upper
                             / float(
                                 supply_row.scheduled_capacity_places
                             )
@@ -929,7 +1099,7 @@ def build_route_load_profile(
     """Estima carga media por tramo con bajadas y una secuencia GTFS."""
     if direction_id not in {None, 0, 1}:
         raise LoadProfileError("direction_id debe ser 0 o 1.")
-    selected_profile_model = _normalise_token(profile_model)
+    selected_profile_model = normalise_token(profile_model)
     if selected_profile_model not in {"LINEAR", "CIRCULAR"}:
         raise LoadProfileError(
             "profile_model debe ser LINEAR o CIRCULAR."
@@ -956,7 +1126,7 @@ def build_route_load_profile(
     ):
         if not path.exists():
             raise LoadProfileError(f"No existe {label}: {path}")
-    selected_day_type = _normalise_token(day_type)
+    selected_day_type = normalise_token(day_type)
     if selected_day_type not in {"LABORAL", "SABADO", "DOMINGO"}:
         raise LoadProfileError(
             "day_type debe ser LABORAL, SABADO o DOMINGO."
@@ -1135,7 +1305,7 @@ def build_route_load_profile(
             period=period,
             reference_date=reference_date,
             day_type=selected_day_type,
-            service_days=number_of_days,
+            service_dates=service_dates,
             route_id=route_id,
             destination=destinations.get(current_direction, "N/D"),
             sequence_coverage_pct=coverage_pct,
@@ -1246,40 +1416,48 @@ def build_route_load_profile(
         "average_boardings_at_from_stop",
         "average_alightings_at_from_stop",
         "average_passenger_crossings_per_day",
+        "daily_passenger_crossings_std",
+        "average_passenger_crossings_standard_error",
+        "average_passenger_crossings_ci95_lower",
+        "average_passenger_crossings_ci95_upper",
+        "average_passenger_crossings_ci95_relative_width_pct",
         "scheduled_departures",
         "average_places_per_departure",
         "estimated_passengers_per_departure",
+        "estimated_passengers_per_departure_ci95_lower",
+        "estimated_passengers_per_departure_ci95_upper",
         "estimated_load_factor_pct",
+        "estimated_load_factor_ci95_lower_pct",
+        "estimated_load_factor_ci95_upper_pct",
     ):
-        output[column] = output[column].round(4)
+        output[column] = pd.to_numeric(
+            output[column],
+            errors="coerce",
+        ).round(4)
     output = output[[field.name for field in LOAD_PROFILE_SCHEMA]]
+
+    uncertainty_counts = output[
+        "sampling_uncertainty_status"
+    ].value_counts()
+    uncertainty_eligible = output["sampling_uncertainty_status"].isin(
+        ["ESTIMATED", "ZERO_VARIANCE"]
+    )
+    relative_width = output.loc[
+        uncertainty_eligible,
+        "average_passenger_crossings_ci95_relative_width_pct",
+    ].dropna()
 
     processed_dir.mkdir(parents=True, exist_ok=True)
     reports_dir.mkdir(parents=True, exist_ok=True)
-    direction_token = (
-        f"_sentido_{direction_id}" if direction_id is not None else ""
+    scope = ProfileScope(
+        period=period,
+        route_id=route_id,
+        day_type=selected_day_type,
+        direction_id=direction_id,
+        profile_model=selected_profile_model,
     )
-    model_token = (
-        "_circular" if selected_profile_model == "CIRCULAR" else ""
-    )
-    route_token = _safe_report_token(route_id)
-    day_token = selected_day_type.lower()
-    output_path = (
-        processed_dir
-        / (
-            f"route_load_profile_{period.replace('-', '_')}_"
-            f"{route_token}{direction_token}{model_token}_"
-            f"{day_token}.parquet"
-        )
-    )
-    report_path = (
-        reports_dir
-        / (
-            f"route_load_profile_{period.replace('-', '_')}_"
-            f"{route_token}{direction_token}{model_token}_"
-            f"{day_token}.json"
-        )
-    )
+    output_path = scope.path(processed_dir, ".parquet")
+    report_path = scope.path(reports_dir, ".json")
     pq.write_table(
         pa.Table.from_pandas(
             output,
@@ -1355,8 +1533,48 @@ def build_route_load_profile(
             max(cut_sensitivities, default=0.0),
             10,
         ),
-        output_rows=int(len(output)),
+        output_rows=len(output),
         maximum_balance_error=round(maximum_balance_error, 10),
+        sampling_uncertainty_method=MEAN_CI_METHOD,
+        sampling_uncertainty_nominal_coverage_pct=(
+            MEAN_CI_NOMINAL_COVERAGE_PCT
+        ),
+        sampling_uncertainty_minimum_service_days=(
+            MINIMUM_SERVICE_DAYS_FOR_MEAN_CI
+        ),
+        sampling_uncertainty_eligible_rows=int(
+            uncertainty_eligible.sum()
+        ),
+        sampling_uncertainty_estimated_rows=int(
+            uncertainty_counts.get("ESTIMATED", 0)
+        ),
+        sampling_uncertainty_zero_variance_rows=int(
+            uncertainty_counts.get("ZERO_VARIANCE", 0)
+        ),
+        sampling_uncertainty_insufficient_days_rows=int(
+            uncertainty_counts.get("INSUFFICIENT_SERVICE_DAYS", 0)
+        ),
+        sampling_uncertainty_no_mapped_passenger_rows=int(
+            uncertainty_counts.get("NO_MAPPED_PASSENGERS", 0)
+        ),
+        sampling_uncertainty_wide_interval_threshold_pct=(
+            WIDE_MEAN_CI_RELATIVE_WIDTH_PCT
+        ),
+        sampling_uncertainty_wide_interval_rows=int(
+            relative_width.gt(WIDE_MEAN_CI_RELATIVE_WIDTH_PCT).sum()
+        ),
+        sampling_uncertainty_median_relative_ci95_width_pct=(
+            None
+            if relative_width.empty
+            else round(float(relative_width.median()), 4)
+        ),
+        empirical_calibration_available=False,
+        calibration_status="NOT_EMPIRICALLY_CALIBRATED",
+        calibration_reason=(
+            "El IC95 usa variabilidad diaria de pares OD homologados, "
+            f"pero este reporte contiene {number_of_days} días de un "
+            "solo período y no valida cobertura futura."
+        ),
         directions=direction_reports,
     )
     report_path.write_text(

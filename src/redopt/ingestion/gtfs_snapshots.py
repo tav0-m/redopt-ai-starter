@@ -15,6 +15,7 @@ from zipfile import BadZipFile, ZipFile
 
 import requests
 
+from redopt.artifacts import DateScope
 
 REQUIRED_GTFS_FILES = {
     "routes.txt",
@@ -322,8 +323,9 @@ def build_gtfs_snapshot_inventory(
         rows.append(row)
 
     reports_dir.mkdir(parents=True, exist_ok=True)
-    date_token = reference_date.isoformat().replace("-", "_")
-    report_path = reports_dir / f"gtfs_snapshot_inventory_{date_token}.json"
+    report_path = DateScope(reference_date).path(
+        reports_dir, "gtfs_snapshot_inventory", ".json"
+    )
     result = GtfsSnapshotInventoryResult(
         generated_at_utc=datetime.now(UTC).isoformat(),
         reference_date=reference_date.isoformat(),

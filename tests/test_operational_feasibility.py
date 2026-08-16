@@ -29,10 +29,15 @@ def _write_inputs(root: Path) -> tuple[Path, Path, Path, Path]:
                 "end_time": "07:59",
                 "baseline_scheduled_departures": 12.0,
                 "demand_change_pct": 0.0,
-                "added_departures": 3,
-                "projected_departures": 15.0,
+                "added_departures": 4,
+                "projected_departures": 16.0,
                 "required_additional_departures": 3,
+                "uncertainty_adjusted_required_additional_departures": 4,
                 "target_met": True,
+                "uncertainty_target_met": True,
+                "sampling_uncertainty_method": "STUDENT_T_MEAN_CI_95",
+                "empirical_calibration_available": False,
+                "calibration_status": "NOT_EMPIRICALLY_CALIBRATED",
                 "proposal_only": True,
                 "human_review_required": True,
                 "automatic_supply_change_allowed": False,
@@ -112,10 +117,12 @@ def test_operational_feasibility_estimates_fleet_and_headway(
     )
 
     assert result.affected_periods == 1
-    assert result.total_required_additional_departures == 3
-    assert result.maximum_estimated_additional_buses == 4
-    assert result.total_added_vehicle_hours_per_service_day == 4.5
-    assert result.total_added_vehicle_km_per_service_day == 54.0
+    assert result.total_required_additional_departures == 4
+    assert result.total_mean_required_additional_departures == 3
+    assert result.departure_requirement_basis == "CI95_UPPER_BOUND"
+    assert result.maximum_estimated_additional_buses == 5
+    assert result.total_added_vehicle_hours_per_service_day == 6.0
+    assert result.total_added_vehicle_km_per_service_day == 72.0
     assert result.overall_status == "REQUIRES_FLEET_AND_COST_INPUTS"
     assert result.missing_operational_inputs == [
         "available_spare_buses",
@@ -128,9 +135,11 @@ def test_operational_feasibility_estimates_fleet_and_headway(
     assert row["runtime_minutes"] == 80.0
     assert row["cycle_time_minutes"] == 90.0
     assert row["baseline_headway_minutes"] == 7.5
-    assert row["projected_headway_minutes"] == 6.0
-    assert row["estimated_additional_buses_no_reserve"] == 3
-    assert row["estimated_additional_buses_with_reserve"] == 4
+    assert row["projected_headway_minutes"] == 5.625
+    assert row["mean_required_additional_departures"] == 3
+    assert row["departure_requirement_basis"] == "CI95_UPPER_BOUND"
+    assert row["estimated_additional_buses_no_reserve"] == 4
+    assert row["estimated_additional_buses_with_reserve"] == 5
     assert row["fleet_status"] == "REQUIRES_FLEET_DATA"
     assert pd.isna(row["estimated_incremental_cost_per_service_day"])
 
@@ -157,7 +166,7 @@ def test_operational_feasibility_uses_declared_costs_and_fleet(
         processed_dir=workspace_tmp_path / "processed",
         reports_dir=workspace_tmp_path / "reports",
         gtfs_reference="2026-03-21",
-        available_spare_buses=4,
+        available_spare_buses=5,
         cost_per_bus_hour=50_000.0,
         cost_per_vehicle_km=100.0,
         currency="CLP",
@@ -166,7 +175,7 @@ def test_operational_feasibility_uses_declared_costs_and_fleet(
     assert result.declared_fleet_gap_buses == 0
     assert result.fleet_status == "WITHIN_DECLARED_SPARE_FLEET"
     assert result.cost_status == "PARAMETRIC_ESTIMATE"
-    assert result.estimated_incremental_cost_per_service_day == 230_400.0
+    assert result.estimated_incremental_cost_per_service_day == 307_200.0
     assert result.overall_status == (
         "CONDITIONALLY_FEASIBLE_PENDING_TIMETABLE_VALIDATION"
     )

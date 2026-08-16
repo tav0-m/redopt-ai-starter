@@ -10,9 +10,9 @@ from redopt.analysis.route_demand import (
     _available_route_text,
     _destination_lookup,
     _load_selected_stages,
-    _normalise_token,
-    _safe_report_token,
 )
+from redopt.artifacts import route_token
+from redopt.utils import normalise_token
 
 
 class SupplyDemandError(ValueError):
@@ -277,11 +277,11 @@ def _period_rows(
                     _ratio(boardings, departures)
                 ),
                 "boarding_capacity_intensity_pct": _round_optional(
-                    (
+
                         None
                         if capacity <= 0
                         else boardings / capacity * 100
-                    )
+
                 ),
                 "boardings_per_vehicle_km": _round_optional(
                     _ratio(boardings, vehicle_km)
@@ -352,7 +352,7 @@ def build_supply_demand_summary(
         if not path.exists():
             raise SupplyDemandError(f"No existe {label}: {path}")
 
-    selected_day_type = _normalise_token(day_type)
+    selected_day_type = normalise_token(day_type)
     if selected_day_type not in {"LABORAL", "SABADO", "DOMINGO"}:
         raise SupplyDemandError(
             "day_type debe ser LABORAL, SABADO o DOMINGO."
@@ -481,7 +481,7 @@ def build_supply_demand_summary(
         reports_dir
         / (
             f"route_supply_demand_{period.replace('-', '_')}_"
-            f"{_safe_report_token(route_id)}{direction_token}_"
+            f"{route_token(route_id)}{direction_token}_"
             f"{selected_day_type.lower()}.json"
         )
     )

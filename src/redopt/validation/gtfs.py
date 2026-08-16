@@ -8,7 +8,6 @@ import pandas as pd
 
 from redopt.utils import read_gtfs_csv
 
-
 REQUIRED_FILES = {
     "routes.txt": {"route_id"},
     "trips.txt": {"route_id", "service_id", "trip_id"},
@@ -58,7 +57,7 @@ def validate_gtfs(gtfs_dir: Path, reports_dir: Path) -> dict[str, Any]:
                 f"{filename} no contiene: {', '.join(missing)}."
             )
         table_stats[filename] = {
-            "rows": int(len(frame)),
+            "rows": len(frame),
             "columns": list(frame.columns),
             "null_cells": int(frame.isna().sum().sum()),
         }
@@ -68,7 +67,11 @@ def validate_gtfs(gtfs_dir: Path, reports_dir: Path) -> dict[str, Any]:
             warnings.append(f"No está presente el archivo opcional {filename}.")
 
     stops = tables.get("stops.txt")
-    if stops is not None and {"stop_id", "stop_lat", "stop_lon"}.issubset(stops.columns):
+    if stops is not None and {
+        "stop_id",
+        "stop_lat",
+        "stop_lon",
+    }.issubset(stops.columns):
         duplicate_stops = _duplicate_count(stops, ["stop_id"])
         table_stats["stops.txt"]["duplicate_stop_ids"] = duplicate_stops
         if duplicate_stops:

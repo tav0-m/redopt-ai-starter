@@ -11,7 +11,6 @@ from zipfile import BadZipFile, ZipFile, ZipInfo
 
 import requests
 
-
 REQUIRED_GTFS_FILES = frozenset(
     {
         "feed_info.txt",

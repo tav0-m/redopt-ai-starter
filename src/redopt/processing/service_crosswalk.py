@@ -3,7 +3,6 @@ from __future__ import annotations
 import hashlib
 import json
 import re
-import unicodedata
 from dataclasses import asdict, dataclass
 from datetime import date, timedelta
 from pathlib import Path
@@ -12,6 +11,9 @@ import pandas as pd
 import pyarrow as pa
 import pyarrow.parquet as pq
 from openpyxl import load_workbook
+
+from redopt.artifacts import DateScope
+from redopt.utils import normalise_token
 
 STAGE_SERVICE_PATTERN = re.compile(
     r"^T(?P<base>\d+)"
@@ -101,15 +103,6 @@ class _Snapshot:
     sheet_name: str
     valid_from: date
     valid_to: date
-
-
-def _normalise_token(value: object) -> str:
-    token = "" if pd.isna(value) else str(value).strip()
-    return "".join(
-        character
-        for character in unicodedata.normalize("NFKD", token)
-        if not unicodedata.combining(character)
-    ).upper()
 
 
 def _clean_excel_code(value: object) -> str:
@@ -225,7 +218,7 @@ def _read_parameter_mapping(
     frame["route_id"] = frame["route_id"].map(_clean_excel_code)
     frame["business_unit"] = frame["business_unit"].map(_clean_excel_code)
     frame["direction_code"] = (
-        frame["direction_label"].map(_normalise_token).map(
+        frame["direction_label"].map(normalise_token).map(
             {"IDA": "I", "RET": "R"}
         )
     )
@@ -644,9 +637,8 @@ def build_stage_service_crosswalk(
 
     processed_dir.mkdir(parents=True, exist_ok=True)
     reports_dir.mkdir(parents=True, exist_ok=True)
-    date_token = reference_date.isoformat().replace("-", "_")
-    output_path = (
-        processed_dir / f"stage_service_crosswalk_{date_token}.parquet"
+    output_path = DateScope(reference_date).path(
+        processed_dir, "stage_service_crosswalk", ".parquet"
     )
     table = pa.Table.from_pandas(
         crosswalk,
@@ -671,8 +663,8 @@ def build_stage_service_crosswalk(
         matched & ~(gtfs_matched & direction_matched),
         include_route=True,
     )
-    report_path = (
-        reports_dir / f"stage_service_crosswalk_{date_token}.json"
+    report_path = DateScope(reference_date).path(
+        reports_dir, "stage_service_crosswalk", ".json"
     )
     result = ServiceCrosswalkResult(
         source_path=str(operations_path.resolve()),

@@ -6,20 +6,20 @@ import json
 import re
 import sqlite3
 import struct
-import unicodedata
 import zipfile
 import zlib
-from collections.abc import Callable
 from collections import Counter
+from collections.abc import Callable, Iterable, Sequence
 from dataclasses import asdict, dataclass
 from pathlib import Path
-from typing import Iterable, Sequence
 from uuid import uuid4
 
 import pandas as pd
 import pyarrow as pa
 import pyarrow.parquet as pq
 import requests
+
+from redopt.utils import normalise_token
 
 SOURCE_COLUMNS = [
     "operador",
@@ -187,15 +187,6 @@ class _HttpRangeReader(io.RawIOBase):
         return content
 
 
-def _normalise_token(value: object) -> str:
-    token = "" if pd.isna(value) else str(value).strip()
-    return "".join(
-        character
-        for character in unicodedata.normalize("NFKD", token)
-        if not unicodedata.combining(character)
-    ).upper()
-
-
 def _sha256_file(path: Path) -> str:
     digest = hashlib.sha256()
     with path.open("rb") as source:
@@ -332,11 +323,14 @@ def _download_remote_member(
     timeout_seconds: int,
     force: bool,
 ) -> tuple[str, bool]:
-    if destination.exists() and not force:
-        if destination.stat().st_size == member.size_bytes:
-            sha256, checksum = _file_hash_and_crc32(destination)
-            if checksum == member.crc32:
-                return sha256, True
+    if (
+        destination.exists()
+        and not force
+        and destination.stat().st_size == member.size_bytes
+    ):
+        sha256, checksum = _file_hash_and_crc32(destination)
+        if checksum == member.crc32:
+            return sha256, True
 
     destination.parent.mkdir(parents=True, exist_ok=True)
     temporary_path = destination.with_suffix(destination.suffix + ".part")
@@ -481,8 +475,8 @@ def _aggregate_chunk(
     source_name: str,
 ) -> tuple[pd.DataFrame, dict[str, object]]:
     frame = chunk.copy()
-    frame["day_type"] = frame["tipo_dia"].map(_normalise_token)
-    frame["mode"] = frame["tipo_transporte"].map(_normalise_token)
+    frame["day_type"] = frame["tipo_dia"].map(normalise_token)
+    frame["mode"] = frame["tipo_transporte"].map(normalise_token)
 
     invalid_days = sorted(set(frame["day_type"]) - VALID_DAY_TYPES)
     if invalid_days:
@@ -659,7 +653,7 @@ def _write_aggregation_parquet(
                 break
             records = []
             for row in rows:
-                record = dict(zip(query_columns, row))
+                record = dict(zip(query_columns, row, strict=True))
                 for column in (
                     "operator_id",
                     "contract_id",

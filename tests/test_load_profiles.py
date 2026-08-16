@@ -55,6 +55,27 @@ def _write_inputs(
                 "observed_stage_records": 80,
                 "expanded_passenger_trips": 80.0,
             },
+            *[
+                {
+                    "service_date": service_date,
+                    "day_type": "LABORAL",
+                    "technical_service_code": "T100 00I",
+                    "boarding_stop_id": boarding_stop_id,
+                    "alighting_stop_id": "P3",
+                    "boarding_half_hour_index": 14,
+                    "observed_stage_records": int(passenger_trips),
+                    "expanded_passenger_trips": passenger_trips,
+                }
+                for service_date in (
+                    "2026-04-15",
+                    "2026-04-16",
+                    "2026-04-17",
+                )
+                for boarding_stop_id, passenger_trips in (
+                    ("P1", 90.0),
+                    ("P2", 10.0),
+                )
+            ],
         ]
     ).to_parquet(od_path, index=False)
     pd.DataFrame(
@@ -219,7 +240,13 @@ def test_build_route_load_profile_reconstructs_segment_load(
     )
 
     assert result.route_id == "100"
-    assert result.service_dates == ["2026-04-13", "2026-04-14"]
+    assert result.service_dates == [
+        "2026-04-13",
+        "2026-04-14",
+        "2026-04-15",
+        "2026-04-16",
+        "2026-04-17",
+    ]
     assert result.average_strict_passenger_trips == 100.0
     assert result.average_stop_homologated_passenger_trips == 100.0
     assert result.stop_homology_coverage_pct == 100.0
@@ -239,10 +266,16 @@ def test_build_route_load_profile_reconstructs_segment_load(
     second = profile.iloc[1]
     assert first["from_stop_id"] == "P1"
     assert first["average_passenger_crossings_per_day"] == 90.0
+    assert first["sampling_uncertainty_status"] == "ESTIMATED"
+    assert first["daily_passenger_crossings_std"] == 7.0711
+    assert first["average_passenger_crossings_ci95_lower"] == 81.2201
+    assert first["average_passenger_crossings_ci95_upper"] == 98.7799
     assert first["estimated_passengers_per_departure"] == 9.0
     assert first["estimated_load_factor_pct"] == 9.0
     assert second["from_stop_id"] == "P2"
     assert second["average_passenger_crossings_per_day"] == 100.0
+    assert second["average_passenger_crossings_ci95_lower"] == 82.4402
+    assert second["average_passenger_crossings_ci95_upper"] == 117.5598
     assert second["estimated_passengers_per_departure"] == 10.0
     assert second["estimated_load_factor_pct"] == 10.0
 
@@ -252,6 +285,10 @@ def test_build_route_load_profile_reconstructs_segment_load(
     peak = report["directions"][0]["peak_periods"][0]
     assert peak["from_stop_id"] == "P2"
     assert peak["average_passenger_crossings_per_day"] == 100.0
+    assert peak["estimated_load_factor_ci95_upper_pct"] == 11.756
+    assert report["sampling_uncertainty_eligible_rows"] == 2
+    assert report["sampling_uncertainty_wide_interval_rows"] == 0
+    assert report["empirical_calibration_available"] is False
 
 
 def test_build_route_load_profile_reports_each_mapping_coverage(
@@ -305,11 +342,11 @@ def test_build_route_load_profile_reports_each_mapping_coverage(
         route_query="100",
     )
 
-    assert result.average_strict_passenger_trips == 150.0
-    assert result.average_stop_homologated_passenger_trips == 125.0
-    assert result.stop_homology_coverage_pct == pytest.approx(83.3333)
+    assert result.average_strict_passenger_trips == 120.0
+    assert result.average_stop_homologated_passenger_trips == 110.0
+    assert result.stop_homology_coverage_pct == pytest.approx(91.6667)
     assert result.average_mapped_passenger_trips == 100.0
-    assert result.sequence_coverage_pct == pytest.approx(66.6667)
+    assert result.sequence_coverage_pct == pytest.approx(83.3333)
     assert result.maximum_balance_error == 0.0
 
 
@@ -360,16 +397,18 @@ def test_circular_profile_recovers_pairs_across_sequence_cut(
 
     assert result.profile_model == "CIRCULAR"
     assert result.model_selection_method == "EXPLICIT_CIRCULAR"
-    assert result.average_strict_passenger_trips == 125.0
-    assert result.average_mapped_passenger_trips == 125.0
+    assert result.average_strict_passenger_trips == 110.0
+    assert result.average_mapped_passenger_trips == 110.0
     assert result.sequence_coverage_pct == 100.0
-    assert result.linear_baseline_sequence_coverage_pct == 80.0
-    assert result.coverage_gain_pct_points == 20.0
+    assert result.linear_baseline_sequence_coverage_pct == pytest.approx(
+        90.9091
+    )
+    assert result.coverage_gain_pct_points == pytest.approx(9.0909)
     assert (
         result.linear_baseline_average_mapped_passenger_trips
         == 100.0
     )
-    assert result.average_recovered_passenger_trips == 25.0
+    assert result.average_recovered_passenger_trips == 10.0
     assert result.cut_sensitivity_max_coverage_delta_pct == 0.0
     assert result.maximum_balance_error == 0.0
     assert result.output_rows == 3
@@ -383,8 +422,8 @@ def test_circular_profile_recovers_pairs_across_sequence_cut(
     assert profile["closing_segment_included"].all()
     assert closing["from_stop_id"] == "P3"
     assert closing["to_stop_id"] == "P1"
-    assert closing["average_passenger_crossings_per_day"] == 25.0
-    assert closing["average_boardings_at_from_stop"] == 25.0
+    assert closing["average_passenger_crossings_per_day"] == 10.0
+    assert closing["average_boardings_at_from_stop"] == 10.0
 
 
 def test_circular_profile_requires_confirmed_classification(

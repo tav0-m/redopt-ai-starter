@@ -8,32 +8,23 @@ import typer
 from rich.console import Console
 from rich.table import Table
 
-from redopt.analysis.circular_routes import (
-    CircularRouteAuditError,
-    audit_circular_routes,
-)
-from redopt.analysis.circular_load_readiness import (
-    CircularLoadReadinessError,
-    audit_circular_load_readiness,
+from redopt.analysis.capacity_scenarios import (
+    CapacityScenarioError,
+    simulate_capacity_scenarios,
 )
 from redopt.analysis.circular_load_pilot import (
     CircularLoadPilotError,
     run_circular_load_pilot,
 )
-from redopt.analysis.capacity_scenarios import (
-    CapacityScenarioError,
-    simulate_capacity_scenarios,
+from redopt.analysis.circular_load_readiness import (
+    CircularLoadReadinessError,
+    audit_circular_load_readiness,
 )
-from redopt.analysis.operational_feasibility import (
-    OperationalFeasibilityError,
-    evaluate_operational_feasibility,
+from redopt.analysis.circular_routes import (
+    CircularRouteAuditError,
+    audit_circular_routes,
 )
 from redopt.analysis.demand import DemandSummaryError, build_demand_summary
-from redopt.analysis.network_kpis import (
-    NetworkKpiError,
-    build_network_kpis,
-    rank_network_kpis,
-)
 from redopt.analysis.load_profiles import (
     LoadProfileError,
     build_route_load_profile,
@@ -42,23 +33,32 @@ from redopt.analysis.network_exceptions import (
     NetworkExceptionAuditError,
     audit_network_exceptions,
 )
+from redopt.analysis.network_kpis import (
+    NetworkKpiError,
+    build_network_kpis,
+    rank_network_kpis,
+)
+from redopt.analysis.operational_feasibility import (
+    OperationalFeasibilityError,
+    evaluate_operational_feasibility,
+)
 from redopt.analysis.route_demand import (
     RouteDemandError,
-    _safe_report_token,
     build_route_demand_summary,
 )
 from redopt.analysis.route_variants import (
     RouteVariantAuditError,
     audit_route_variants,
 )
-from redopt.analysis.supply_demand import (
-    SupplyDemandError,
-    build_supply_demand_summary,
-)
 from redopt.analysis.stage_demand import (
     StageDemandComparisonError,
     compare_stage_to_reference_demand,
 )
+from redopt.analysis.supply_demand import (
+    SupplyDemandError,
+    build_supply_demand_summary,
+)
+from redopt.artifacts import CapacityScope, ProfileScope
 from redopt.config import Settings
 from redopt.governance.evidence_requests import (
     EvidenceRequestError,
@@ -97,24 +97,24 @@ from redopt.ingestion.operations import (
     OperationsDownloadError,
     download_operations_workbook,
 )
+from redopt.ingestion.stage_od import (
+    StageOdValidationError,
+    aggregate_stage_od_files,
+)
 from redopt.ingestion.stages import (
     StageValidationError,
     aggregate_stage_files,
     download_stage_days,
 )
-from redopt.ingestion.stage_od import (
-    StageOdValidationError,
-    aggregate_stage_od_files,
+from redopt.processing.network import build_network_tables
+from redopt.processing.operations_supply import (
+    OperationalSupplyError,
+    build_operational_supply,
 )
 from redopt.processing.service_crosswalk import (
     ServiceCrosswalkError,
     build_stage_service_crosswalk,
 )
-from redopt.processing.operations_supply import (
-    OperationalSupplyError,
-    build_operational_supply,
-)
-from redopt.processing.network import build_network_tables
 from redopt.storage import (
     StorageMigrationError,
     activate_migrated_data,
@@ -732,7 +732,7 @@ def audit_circular_routes_command(
             "--reference-date debe usar el formato AAAA-MM-DD."
         ) from None
     try:
-        snapshot, gtfs_dir, network_dir = _reference_gtfs(
+        _snapshot, gtfs_dir, network_dir = _reference_gtfs(
             settings,
             selected_date,
         )
@@ -2178,9 +2178,13 @@ def route_load_profile(
     peaks.add_column("Salidas", justify="right")
     peaks.add_column("Pasajeros/salida", justify="right")
     peaks.add_column("Carga estimada", justify="right")
+    peaks.add_column("Límite superior IC95", justify="right")
     for direction_row in result.directions:
         for row in direction_row["peak_periods"]:
             load_factor = row["estimated_load_factor_pct"]
+            upper_load_factor = row[
+                "estimated_load_factor_ci95_upper_pct"
+            ]
             peaks.add_row(
                 str(direction_row["direction_id"]),
                 str(row["period_code"]),
@@ -2201,8 +2205,29 @@ def route_load_profile(
                     if load_factor is None
                     else f"{_format_number_es(load_factor, 2)}%"
                 ),
+                (
+                    "N/D"
+                    if upper_load_factor is None
+                    else f"{_format_number_es(upper_load_factor, 2)}%"
+                ),
             )
     console.print(peaks)
+    console.print(
+        "IC95 elegible: "
+        f"{result.sampling_uncertainty_eligible_rows:,}/"
+        f"{result.output_rows:,} tramos; ancho relativo mediano: "
+        + (
+            "N/D"
+            if result.sampling_uncertainty_median_relative_ci95_width_pct
+            is None
+            else _format_number_es(
+                result.sampling_uncertainty_median_relative_ci95_width_pct,
+                2,
+            )
+            + "%"
+        )
+        + "."
+    )
     console.print(
         "[yellow]La carga estimada es un promedio por salida programada "
         "sobre una secuencia GTFS representativa; no es la carga máxima "
@@ -2608,14 +2633,13 @@ def simulate_route_capacity_command(
             "--demand-changes debe incluir al menos un valor."
         )
 
-    period_token = period.strip().replace("-", "_")
-    route_token = _safe_report_token(route)
-    model_token = "_circular" if selected_model == "CIRCULAR" else ""
-    profile_path = settings.processed_dir / (
-        f"route_load_profile_{period_token}_{route_token}_"
-        f"sentido_{direction}{model_token}_"
-        f"{selected_day_type.lower()}.parquet"
-    )
+    profile_path = ProfileScope(
+        period=period.strip(),
+        route_id=route,
+        day_type=selected_day_type,
+        direction_id=direction,
+        profile_model=selected_model,
+    ).path(settings.processed_dir, ".parquet")
     try:
         result = simulate_capacity_scenarios(
             profile_path=profile_path,
@@ -2641,8 +2665,9 @@ def simulate_route_capacity_command(
     summary.add_column("Horario")
     summary.add_column("Demanda")
     summary.add_column("Carga base", justify="right")
-    summary.add_column("Salidas adicionales", justify="right")
-    summary.add_column("Carga proyectada", justify="right")
+    summary.add_column("Salidas media", justify="right")
+    summary.add_column("Salidas IC95", justify="right")
+    summary.add_column("Límite superior proyectado", justify="right")
     for row in result.period_recommendations:
         summary.add_row(
             str(row["period_code"]),
@@ -2656,9 +2681,14 @@ def simulate_route_capacity_command(
                 + "%"
             ),
             str(row["required_additional_departures"]),
+            str(
+                row[
+                    "uncertainty_adjusted_required_additional_departures"
+                ]
+            ),
             (
                 _format_number_es(
-                    row["projected_peak_load_factor_pct"],
+                    row["projected_peak_load_factor_ci95_upper_pct"],
                     2,
                 )
                 + "%"
@@ -2677,10 +2707,17 @@ def simulate_route_capacity_command(
     )
     console.print(
         "Salidas adicionales mínimas: escenario central="
-        f"{result.baseline_required_additional_departures}; "
+        f"{result.baseline_required_additional_departures}/"
+        f"{result.uncertainty_adjusted_baseline_required_additional_departures}; "
         "escenario conservador="
-        f"{result.conservative_required_additional_departures}."
+        f"{result.conservative_required_additional_departures}/"
+        f"{result.uncertainty_adjusted_conservative_required_additional_departures}."
     )
+    if not result.scenario_grid_covers_uncertainty_requirements:
+        console.print(
+            "[red]La grilla no cubre todos los requerimientos IC95. "
+            "Repite el comando con --max-added-departures mayor.[/red]"
+        )
     console.print(
         "[yellow]Simulación propuesta: no considera disponibilidad de "
         "flota, costos, tráfico ni regularidad. No modifica la oferta "
@@ -2787,18 +2824,19 @@ def evaluate_capacity_feasibility_command(
         raise typer.BadParameter(
             "--day-type debe ser LABORAL, SABADO o DOMINGO."
         )
-    period_token = period.strip().replace("-", "_")
     date_token = selected_reference_date.isoformat().replace("-", "_")
-    route_token = _safe_report_token(route)
     snapshot, _, network_dir = _reference_gtfs(
         settings,
         selected_reference_date,
         require_network_tables=True,
     )
-    capacity_path = settings.processed_dir / (
-        f"capacity_scenarios_{period_token}_{route_token}_"
-        f"sentido_{direction}_circular_{selected_day_type.lower()}.parquet"
-    )
+    capacity_path = CapacityScope(
+        period=period.strip(),
+        route_id=route,
+        direction_id=direction,
+        profile_model=selected_model,
+        day_type=selected_day_type,
+    ).path(settings.processed_dir, "capacity_scenarios", ".parquet")
     try:
         result = evaluate_operational_feasibility(
             capacity_scenarios_path=capacity_path,
@@ -2850,6 +2888,11 @@ def evaluate_capacity_feasibility_command(
             _format_number_es(row["added_vehicle_km"], 2),
         )
     console.print(summary)
+    console.print(
+        "Base de salidas: límite superior IC95; total por media="
+        f"{result.total_mean_required_additional_departures}, "
+        f"total ajustado={result.total_required_additional_departures}."
+    )
     console.print(
         "Requerimiento máximo estimado: "
         f"{result.maximum_estimated_additional_buses} buses; "

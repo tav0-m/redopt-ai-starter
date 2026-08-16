@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-
 MAP_INTERFACE_CSS = """
 <style>
 .redopt-map-panel {

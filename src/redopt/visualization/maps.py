@@ -17,7 +17,6 @@ from redopt.processing.destinations import normalize_destination_series
 from redopt.utils import read_gtfs_csv
 from redopt.visualization.map_interface import MAP_INTERFACE_CSS
 
-
 DIRECTION_COLORS = (
     "#0057B8",
     "#E85D04",
@@ -47,7 +46,7 @@ class _RoutePattern:
 
     @property
     def coordinates(self) -> list[list[float]]:
-        return self.stops[["stop_lat", "stop_lon"]].values.tolist()
+        return self.stops[["stop_lat", "stop_lon"]].to_numpy().tolist()
 
     @property
     def trip_share_pct(self) -> float:

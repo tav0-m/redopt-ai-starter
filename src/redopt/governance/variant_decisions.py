@@ -8,6 +8,7 @@ from pathlib import Path
 
 import pandas as pd
 
+from redopt.artifacts import NetworkScope
 
 DECISION_STATUSES = {
     "PENDING",
@@ -574,7 +575,7 @@ def prepare_variant_decisions(
         status_counts.get("NEEDS_EVIDENCE", 0)
     )
     invalid_rows = (
-        int(len(decisions))
+        len(decisions)
         if has_global_error
         else int(
             decisions["decision_id"].astype(str).isin(invalid_ids).sum()
@@ -595,15 +596,8 @@ def prepare_variant_decisions(
         index=False,
         encoding="utf-8-sig",
     )
-    period_token = period.replace("-", "_")
-    date_token = reference_date.replace("-", "_")
-    day_token = day_type.lower()
-    report_path = (
-        reports_dir
-        / (
-            f"route_variant_decisions_{period_token}_{date_token}_"
-            f"{day_token}.json"
-        )
+    report_path = NetworkScope(period, reference_date, day_type).path(
+        reports_dir, "route_variant_decisions", ".json"
     )
     result = VariantDecisionResult(
         candidate_path=str(candidate_path),
@@ -612,7 +606,7 @@ def prepare_variant_decisions(
         period=period,
         reference_date=reference_date,
         day_type=day_type,
-        total_rows=int(len(decisions)),
+        total_rows=len(decisions),
         active_candidate_rows=int(active.sum()),
         inactive_candidate_rows=int((~active).sum()),
         pending_rows=pending_rows,

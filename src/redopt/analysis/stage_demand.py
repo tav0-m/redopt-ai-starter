@@ -1,11 +1,12 @@
 from __future__ import annotations
 
 import json
-import unicodedata
 from dataclasses import asdict, dataclass
 from pathlib import Path
 
 import pandas as pd
+
+from redopt.utils import normalise_token
 
 STAGE_MODE_MAPPING = {
     "BUS": "BUS",
@@ -32,15 +33,6 @@ class StageDemandComparison:
     total_within_tolerance: bool
     by_mode: list[dict[str, object]]
     report_path: str
-
-
-def _normalise_token(value: object) -> str:
-    token = str(value).strip()
-    return "".join(
-        character
-        for character in unicodedata.normalize("NFKD", token)
-        if not unicodedata.combining(character)
-    ).upper()
 
 
 def _require_columns(
@@ -85,7 +77,7 @@ def compare_stage_to_reference_demand(
             f"No existe el Parquet de demanda: {demand_path}"
         )
 
-    selected_day_type = _normalise_token(day_type)
+    selected_day_type = normalise_token(day_type)
     stage = pd.read_parquet(
         stage_path,
         columns=[
@@ -117,15 +109,15 @@ def compare_stage_to_reference_demand(
         demand_path.name,
     )
 
-    stage["day_type"] = stage["day_type"].map(_normalise_token)
-    demand["day_type"] = demand["day_type"].map(_normalise_token)
+    stage["day_type"] = stage["day_type"].map(normalise_token)
+    demand["day_type"] = demand["day_type"].map(normalise_token)
     stage = stage.loc[stage["day_type"].eq(selected_day_type)].copy()
     demand = demand.loc[demand["day_type"].eq(selected_day_type)].copy()
     if stage.empty:
         available = sorted(
             pd.read_parquet(stage_path, columns=["day_type"])[
                 "day_type"
-            ].map(_normalise_token).unique()
+            ].map(normalise_token).unique()
         )
         raise StageDemandComparisonError(
             f"No hay etapas para {selected_day_type}. "
@@ -135,7 +127,7 @@ def compare_stage_to_reference_demand(
         available = sorted(
             pd.read_parquet(demand_path, columns=["day_type"])[
                 "day_type"
-            ].map(_normalise_token).unique()
+            ].map(normalise_token).unique()
         )
         raise StageDemandComparisonError(
             f"No hay demanda de referencia para {selected_day_type}. "
@@ -157,7 +149,7 @@ def compare_stage_to_reference_demand(
         )
 
     stage["comparison_mode"] = (
-        stage["mode"].map(_normalise_token).map(STAGE_MODE_MAPPING)
+        stage["mode"].map(normalise_token).map(STAGE_MODE_MAPPING)
     )
     unknown_stage_modes = sorted(
         stage.loc[stage["comparison_mode"].isna(), "mode"]
@@ -170,11 +162,12 @@ def compare_stage_to_reference_demand(
             "Modos de etapas sin homologación: "
             + ", ".join(unknown_stage_modes)
         )
-    demand["comparison_mode"] = demand["mode"].map(_normalise_token)
+    demand["comparison_mode"] = demand["mode"].map(normalise_token)
 
     stage_dates = sorted(stage["service_date"].astype(str).unique())
+    # El frame ya viene agregado: pivot_table volvería a agregar.
     daily_by_mode = (
-        stage.groupby(
+        stage.groupby(  # noqa: PD010
             ["service_date", "comparison_mode"],
             as_index=False,
         )["expanded_boardings"]

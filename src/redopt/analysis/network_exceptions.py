@@ -9,6 +9,7 @@ import pandas as pd
 import pyarrow as pa
 import pyarrow.parquet as pq
 
+from redopt.artifacts import NetworkScope
 
 DEMAND_WITHOUT_SUPPLY = "DEMAND_WITHOUT_SCHEDULED_DEPARTURES"
 SUPPLY_WITHOUT_DEMAND = "SUPPLY_WITHOUT_OBSERVED_BOARDINGS"
@@ -896,20 +897,14 @@ def audit_network_exceptions(
 
     processed_dir.mkdir(parents=True, exist_ok=True)
     reports_dir.mkdir(parents=True, exist_ok=True)
-    period_token = period.replace("-", "_")
-    date_token = reference_date.replace("-", "_")
-    day_token = day_type.lower()
-    artifact_stem = (
-        f"network_exceptions_{period_token}_{date_token}_{day_token}"
-    )
-    output_path = processed_dir / f"{artifact_stem}.parquet"
-    csv_path = processed_dir / f"{artifact_stem}.csv"
-    case_stem = (
-        f"network_exception_cases_{period_token}_{date_token}_{day_token}"
-    )
-    case_output_path = processed_dir / f"{case_stem}.parquet"
-    case_csv_path = processed_dir / f"{case_stem}.csv"
-    report_path = reports_dir / f"{artifact_stem}.json"
+    scope = NetworkScope(period, reference_date, day_type)
+    rows_name = "network_exceptions"
+    cases_name = "network_exception_cases"
+    output_path = scope.path(processed_dir, rows_name, ".parquet")
+    csv_path = scope.path(processed_dir, rows_name, ".csv")
+    case_output_path = scope.path(processed_dir, cases_name, ".parquet")
+    case_csv_path = scope.path(processed_dir, cases_name, ".csv")
+    report_path = scope.path(reports_dir, rows_name, ".json")
 
     table = pa.Table.from_pandas(
         exceptions,
@@ -953,8 +948,8 @@ def audit_network_exceptions(
         reference_date=reference_date,
         day_type=day_type,
         source_rows=source_rows,
-        exception_rows=int(len(exceptions)),
-        exception_case_rows=int(len(cases)),
+        exception_rows=len(exceptions),
+        exception_case_rows=len(cases),
         demand_without_supply_rows=int(demand_mask.sum()),
         demand_without_supply_average_boardings=round(
             demand_without_supply_boardings, 4

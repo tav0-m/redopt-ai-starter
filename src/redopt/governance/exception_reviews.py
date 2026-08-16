@@ -7,6 +7,7 @@ from pathlib import Path
 
 import pandas as pd
 
+from redopt.artifacts import NetworkScope
 
 REVIEW_STATUSES = {
     "PENDING",
@@ -398,15 +399,17 @@ def validate_exception_reviews(
                     "message": "Un caso abierto debe conservar NONE.",
                 }
             )
-        if status in {"RESOLVED", "ACCEPTED_LIMITATION", "DISMISSED"}:
-            if resolution == "NONE":
-                errors.append(
-                    {
-                        "case_id": case_id,
-                        "field": "resolution_code",
-                        "message": "Un caso cerrado requiere una resolución.",
-                    }
-                )
+        if (
+            status in {"RESOLVED", "ACCEPTED_LIMITATION", "DISMISSED"}
+            and resolution == "NONE"
+        ):
+            errors.append(
+                {
+                    "case_id": case_id,
+                    "field": "resolution_code",
+                    "message": "Un caso cerrado requiere una resolución.",
+                }
+            )
 
         reviewed = status != "PENDING"
         if reviewed:
@@ -537,11 +540,9 @@ def prepare_exception_reviews(
     review_path.parent.mkdir(parents=True, exist_ok=True)
     reports_dir.mkdir(parents=True, exist_ok=True)
     reviews.to_csv(review_path, index=False, encoding="utf-8-sig")
-    stem = (
-        f"network_exception_reviews_{period.replace('-', '_')}_"
-        f"{reference_date.replace('-', '_')}_{day_type.lower()}"
+    report_path = NetworkScope(period, reference_date, day_type).path(
+        reports_dir, "network_exception_reviews", ".json"
     )
-    report_path = reports_dir / f"{stem}.json"
     result = ExceptionReviewResult(
         case_path=str(case_path),
         review_path=str(review_path),
@@ -549,7 +550,7 @@ def prepare_exception_reviews(
         period=period,
         reference_date=reference_date,
         day_type=day_type,
-        total_rows=int(len(reviews)),
+        total_rows=len(reviews),
         active_case_rows=int(active.sum()),
         inactive_case_rows=int((~active).sum()),
         pending_rows=pending_rows,

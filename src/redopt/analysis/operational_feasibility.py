@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import json
 import math
-import re
 from dataclasses import asdict, dataclass
 from pathlib import Path
 
@@ -10,8 +9,7 @@ import pandas as pd
 import pyarrow as pa
 import pyarrow.parquet as pq
 
-from redopt.analysis.route_demand import _safe_report_token
-
+from redopt.artifacts import CapacityScope
 
 FEASIBILITY_SCHEMA = pa.schema(
     [
@@ -28,7 +26,9 @@ FEASIBILITY_SCHEMA = pa.schema(
         ("period_duration_minutes", pa.float64()),
         ("demand_change_pct", pa.float64()),
         ("baseline_scheduled_departures", pa.float64()),
+        ("mean_required_additional_departures", pa.int16()),
         ("required_additional_departures", pa.int16()),
+        ("departure_requirement_basis", pa.string()),
         ("projected_departures", pa.float64()),
         ("baseline_frequency_buses_per_hour", pa.float64()),
         ("projected_frequency_buses_per_hour", pa.float64()),
@@ -102,6 +102,8 @@ class OperationalFeasibilityResult:
     output_rows: int
     runtime_fallback_periods: int
     total_required_additional_departures: int
+    total_mean_required_additional_departures: int
+    departure_requirement_basis: str
     maximum_estimated_additional_buses: int
     declared_fleet_gap_buses: int | None
     total_added_vehicle_hours_per_service_day: float
@@ -110,6 +112,8 @@ class OperationalFeasibilityResult:
     fleet_status: str
     cost_status: str
     schedule_status: str
+    empirical_calibration_available: bool
+    calibration_status: str
     overall_status: str
     period_assessments: list[dict[str, object]]
     missing_operational_inputs: list[str]
@@ -156,7 +160,12 @@ def _validate_capacity_scenarios(
         "added_departures",
         "projected_departures",
         "required_additional_departures",
+        "uncertainty_adjusted_required_additional_departures",
         "target_met",
+        "uncertainty_target_met",
+        "sampling_uncertainty_method",
+        "empirical_calibration_available",
+        "calibration_status",
         "proposal_only",
         "human_review_required",
         "automatic_supply_change_allowed",
@@ -188,13 +197,30 @@ def _validate_capacity_scenarios(
             "CIRCULAR; los lineales requieren combinar ambos sentidos."
         )
     safety_valid = (
-        frame["proposal_only"].eq(True).all()  # noqa: E712
-        and frame["human_review_required"].eq(True).all()  # noqa: E712
-        and frame["automatic_supply_change_allowed"].eq(False).all()  # noqa: E712
+        frame["proposal_only"].eq(True).all()
+        and frame["human_review_required"].eq(True).all()
+        and frame["automatic_supply_change_allowed"].eq(False).all()
     )
     if not safety_valid:
         raise OperationalFeasibilityError(
             "Los escenarios no conservan los bloqueos de seguridad."
+        )
+    uncertainty_methods = set(
+        frame["sampling_uncertainty_method"].dropna().astype(str)
+    )
+    if uncertainty_methods != {"STUDENT_T_MEAN_CI_95"}:
+        raise OperationalFeasibilityError(
+            "Los escenarios no contienen un IC95 t compatible."
+        )
+    calibration_values = frame[
+        "empirical_calibration_available"
+    ].dropna().unique()
+    calibration_statuses = set(
+        frame["calibration_status"].dropna().astype(str)
+    )
+    if len(calibration_values) != 1 or len(calibration_statuses) != 1:
+        raise OperationalFeasibilityError(
+            "Los escenarios tienen calibración ambigua."
         )
 
     demand = pd.to_numeric(frame["demand_change_pct"], errors="coerce")
@@ -212,7 +238,9 @@ def _validate_capacity_scenarios(
     group_columns = ["period_code", "period_order"]
     for _, period_frame in selected.groupby(group_columns, sort=False):
         required_values = pd.to_numeric(
-            period_frame["required_additional_departures"],
+            period_frame[
+                "uncertainty_adjusted_required_additional_departures"
+            ],
             errors="coerce",
         ).dropna().unique()
         if len(required_values) != 1:
@@ -220,13 +248,27 @@ def _validate_capacity_scenarios(
                 "Hay recomendaciones contradictorias en un período."
             )
         required_departures = int(required_values[0])
+        mean_required_values = pd.to_numeric(
+            period_frame["required_additional_departures"],
+            errors="coerce",
+        ).dropna().unique()
+        if (
+            len(mean_required_values) != 1
+            or required_departures < int(mean_required_values[0])
+        ):
+            raise OperationalFeasibilityError(
+                "El requerimiento ajustado por incertidumbre es "
+                "inconsistente con el requerimiento medio."
+            )
         if required_departures <= 0:
             continue
         added = pd.to_numeric(
             period_frame["added_departures"], errors="coerce"
         )
         candidate = period_frame.loc[added.eq(required_departures)]
-        if len(candidate) != 1 or not bool(candidate.iloc[0]["target_met"]):
+        if len(candidate) != 1 or not bool(
+            candidate.iloc[0]["uncertainty_target_met"]
+        ):
             raise OperationalFeasibilityError(
                 "La grilla no contiene la recomendación mínima completa. "
                 "Vuelve a ejecutar simulate-route-capacity con un "
@@ -434,12 +476,6 @@ def _supply_catalog(
     return catalog.drop(columns="duration_variants")
 
 
-def _number_token(value: float) -> str:
-    sign = "m" if value < 0 else "p" if value > 0 else "0"
-    magnitude = f"{abs(value):g}".replace(".", "_")
-    return sign if value == 0 else f"{sign}{magnitude}"
-
-
 def evaluate_operational_feasibility(
     *,
     capacity_scenarios_path: Path,
@@ -496,6 +532,12 @@ def evaluate_operational_feasibility(
     )
     period, reference_date, day_type, route_id, direction_id, model = (
         dimensions
+    )
+    empirical_calibration_available = bool(
+        _unique_value(scenarios, "empirical_calibration_available")
+    )
+    calibration_status = str(
+        _unique_value(scenarios, "calibration_status")
     )
     _validate_circularity(
         route_circularity_path, route_id, direction_id
@@ -559,6 +601,9 @@ def evaluate_operational_feasibility(
 
         period_duration_minutes = float(supply_row["duration_hours"]) * 60
         required_departures = int(
+            scenario.uncertainty_adjusted_required_additional_departures
+        )
+        mean_required_departures = int(
             scenario.required_additional_departures
         )
         projected_departures = float(scenario.projected_departures)
@@ -626,7 +671,11 @@ def evaluate_operational_feasibility(
                 "baseline_scheduled_departures": _round(
                     baseline_departures
                 ),
+                "mean_required_additional_departures": (
+                    mean_required_departures
+                ),
                 "required_additional_departures": required_departures,
+                "departure_requirement_basis": "CI95_UPPER_BOUND",
                 "projected_departures": _round(projected_departures),
                 "baseline_frequency_buses_per_hour": _round(
                     baseline_frequency
@@ -680,17 +729,17 @@ def evaluate_operational_feasibility(
     ])
     processed_dir.mkdir(parents=True, exist_ok=True)
     reports_dir.mkdir(parents=True, exist_ok=True)
-    period_token = period.replace("-", "_")
-    route_token = _safe_report_token(route_id)
-    demand_token = _number_token(float(demand_change_pct))
-    stem = (
-        f"capacity_feasibility_{period_token}_{route_token}_"
-        f"sentido_{direction_id}_{model.lower()}_{day_type.lower()}_"
-        f"demanda_{demand_token}"
+    scope = CapacityScope(
+        period=period,
+        route_id=route_id,
+        direction_id=direction_id,
+        profile_model=model,
+        day_type=day_type,
+        demand_change_pct=float(demand_change_pct),
     )
-    output_path = processed_dir / f"{stem}.parquet"
-    csv_path = reports_dir / f"{stem}.csv"
-    report_path = reports_dir / f"{stem}.json"
+    output_path = scope.path(processed_dir, "capacity_feasibility", ".parquet")
+    csv_path = scope.path(reports_dir, "capacity_feasibility", ".csv")
+    report_path = scope.path(reports_dir, "capacity_feasibility", ".json")
     pq.write_table(
         pa.Table.from_pandas(
             output,
@@ -705,6 +754,9 @@ def evaluate_operational_feasibility(
 
     total_departures = int(
         output["required_additional_departures"].sum()
+    )
+    total_mean_departures = int(
+        output["mean_required_additional_departures"].sum()
     )
     maximum_buses = (
         int(output["estimated_additional_buses_with_reserve"].max())
@@ -765,6 +817,12 @@ def evaluate_operational_feasibility(
             "required_additional_departures": int(
                 row.required_additional_departures
             ),
+            "mean_required_additional_departures": int(
+                row.mean_required_additional_departures
+            ),
+            "departure_requirement_basis": str(
+                row.departure_requirement_basis
+            ),
             "baseline_headway_minutes": _round(
                 row.baseline_headway_minutes
             ),
@@ -823,10 +881,14 @@ def evaluate_operational_feasibility(
         currency=(
             selected_currency if cost_per_bus_hour is not None else None
         ),
-        affected_periods=int(len(output)),
-        output_rows=int(len(output)),
+        affected_periods=len(output),
+        output_rows=len(output),
         runtime_fallback_periods=fallback_periods,
         total_required_additional_departures=total_departures,
+        total_mean_required_additional_departures=(
+            total_mean_departures
+        ),
+        departure_requirement_basis="CI95_UPPER_BOUND",
         maximum_estimated_additional_buses=maximum_buses,
         declared_fleet_gap_buses=declared_gap,
         total_added_vehicle_hours_per_service_day=_round(total_hours),
@@ -837,12 +899,18 @@ def evaluate_operational_feasibility(
         fleet_status=overall_fleet_status,
         cost_status=overall_cost_status,
         schedule_status="REQUIRES_TIMETABLE_SIMULATION",
+        empirical_calibration_available=(
+            empirical_calibration_available
+        ),
+        calibration_status=calibration_status,
         overall_status=overall_status,
         period_assessments=assessments,
         missing_operational_inputs=missing_inputs,
         assumptions=[
             "El tiempo de ciclo usa duración GTFS más recuperación.",
             "Las salidas adicionales se distribuyen dentro del período.",
+            "El requerimiento usa el límite superior del IC95 de carga.",
+            "El IC95 aún no posee calibración empírica futura.",
             "La flota es una aproximación continua redondeada hacia arriba.",
             "El máximo entre períodos no reemplaza un nuevo horario.",
             "El costo suma horas de ciclo y kilómetros adicionales.",

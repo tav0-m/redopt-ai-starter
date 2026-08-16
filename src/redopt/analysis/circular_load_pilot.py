@@ -15,8 +15,7 @@ from redopt.analysis.circular_load_readiness import (
     MINIMUM_STOP_HOMOLOGY_COVERAGE_PCT,
 )
 from redopt.analysis.load_profiles import build_route_load_profile
-from redopt.analysis.route_demand import _safe_report_token
-
+from redopt.artifacts import DayScope, ProfileScope
 
 MAXIMUM_BALANCE_ERROR = 1e-9
 CAPACITY_REVIEW_THRESHOLD_PCT = 100.0
@@ -191,14 +190,17 @@ def _profile_paths(
     route_id: str,
     direction_id: int,
 ) -> tuple[Path, Path]:
-    period_token = period.replace("-", "_")
-    day_token = day_type.lower()
-    route_token = _safe_report_token(route_id)
-    stem = (
-        f"route_load_profile_{period_token}_{route_token}_"
-        f"sentido_{direction_id}_circular_{day_token}"
+    scope = ProfileScope(
+        period=period,
+        route_id=route_id,
+        day_type=day_type,
+        direction_id=direction_id,
+        profile_model="CIRCULAR",
     )
-    return processed_dir / f"{stem}.parquet", reports_dir / f"{stem}.json"
+    return (
+        scope.path(processed_dir, ".parquet"),
+        scope.path(reports_dir, ".json"),
+    )
 
 
 def _is_fresh(outputs: list[Path], dependencies: list[Path]) -> bool:
@@ -503,7 +505,7 @@ def _evaluate_profile(
         "coverage_gain_pct_points": gain,
         "maximum_balance_error": balance,
         "cut_sensitivity_max_coverage_delta_pct": sensitivity,
-        "output_rows": int(len(profile)),
+        "output_rows": len(profile),
         "operating_periods": int(profile["period_code"].nunique()),
         "segments_per_period": expected_segments,
         "closing_segment_structure_valid": closing_structure_valid,
@@ -725,12 +727,11 @@ def run_circular_load_pilot(
     output = output[[field.name for field in PILOT_SCHEMA]]
     processed_dir.mkdir(parents=True, exist_ok=True)
     reports_dir.mkdir(parents=True, exist_ok=True)
-    date_token = reference_date.replace("-", "_")
-    day_token = day_type.lower()
-    stem = f"circular_load_pilot_{date_token}_{day_token}"
-    output_path = processed_dir / f"{stem}.parquet"
-    csv_path = reports_dir / f"{stem}.csv"
-    report_path = reports_dir / f"{stem}.json"
+    scope = DayScope(reference_date, day_type)
+    name = "circular_load_pilot"
+    output_path = scope.path(processed_dir, name, ".parquet")
+    csv_path = scope.path(reports_dir, name, ".csv")
+    report_path = scope.path(reports_dir, name, ".json")
     pq.write_table(
         pa.Table.from_pandas(
             output,
@@ -802,7 +803,7 @@ def run_circular_load_pilot(
         reference_date=reference_date,
         day_type=day_type,
         requested_top_n=top_n,
-        selected_route_directions=int(len(output)),
+        selected_route_directions=len(output),
         generated_profiles=generated,
         regenerated_profiles=regenerated,
         reused_fresh_profiles=reused_fresh,

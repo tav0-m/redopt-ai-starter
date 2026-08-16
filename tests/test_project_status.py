@@ -13,6 +13,31 @@ def _write_json(path: Path, payload: dict[str, object]) -> None:
     )
 
 
+def _profile_uncertainty_payload(
+    *,
+    output_rows: int = 2,
+) -> dict[str, object]:
+    return {
+        "service_dates": [
+            "2026-04-13",
+            "2026-04-14",
+            "2026-04-15",
+            "2026-04-16",
+            "2026-04-17",
+        ],
+        "output_rows": output_rows,
+        "sampling_uncertainty_method": "STUDENT_T_MEAN_CI_95",
+        "sampling_uncertainty_nominal_coverage_pct": 95.0,
+        "sampling_uncertainty_minimum_service_days": 5,
+        "sampling_uncertainty_eligible_rows": output_rows,
+        "sampling_uncertainty_estimated_rows": output_rows,
+        "sampling_uncertainty_zero_variance_rows": 0,
+        "sampling_uncertainty_insufficient_days_rows": 0,
+        "sampling_uncertainty_no_mapped_passenger_rows": 0,
+        "empirical_calibration_available": False,
+    }
+
+
 def _write_healthy_project(path: Path) -> tuple[Path, Path]:
     data_dir = path / "data"
     raw_gtfs = data_dir / "raw" / "gtfs"
@@ -267,6 +292,7 @@ def test_project_status_warns_for_low_route_sequence_coverage(
     _write_json(
         reports_dir / "route_load_profile_2026_04_B03_laboral.json",
         {
+            **_profile_uncertainty_payload(),
             "route_id": "B03",
             "profile_model": "LINEAR",
             "stop_homology_coverage_pct": 100.0,
@@ -332,6 +358,7 @@ def test_project_status_validates_explicit_circular_profile(
             "circular_laboral.json"
         ),
         {
+            **_profile_uncertainty_payload(),
             "route_id": "B03",
             "profile_model": "CIRCULAR",
             "model_selection_method": "EXPLICIT_CIRCULAR",
@@ -467,6 +494,12 @@ def test_project_status_reconciles_circular_readiness_portfolio(
             "scenario_rows": 15,
             "baseline_required_additional_departures": 3,
             "conservative_required_additional_departures": 4,
+            "uncertainty_adjusted_baseline_required_additional_departures": 4,
+            "uncertainty_adjusted_conservative_required_additional_departures": 5,
+            "scenario_grid_covers_uncertainty_requirements": True,
+            "sampling_uncertainty_method": "STUDENT_T_MEAN_CI_95",
+            "peak_selection_method": "MAX_CI95_UPPER_LOAD_FACTOR",
+            "empirical_calibration_available": False,
             "proposal_only": True,
             "human_review_required": True,
             "automatic_supply_change_allowed": False,
@@ -503,6 +536,10 @@ def test_project_status_reconciles_circular_readiness_portfolio(
             "output_rows": 1,
             "affected_periods": 1,
             "total_required_additional_departures": 3,
+            "total_mean_required_additional_departures": 2,
+            "departure_requirement_basis": "CI95_UPPER_BOUND",
+            "empirical_calibration_available": False,
+            "calibration_status": "NOT_EMPIRICALLY_CALIBRATED",
             "maximum_estimated_additional_buses": 4,
             "runtime_fallback_periods": 0,
             "recovery_minutes": 10.0,
