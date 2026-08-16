@@ -5,15 +5,16 @@ import json
 import re
 import unicodedata
 from collections import Counter
+from collections.abc import Iterator
 from dataclasses import asdict, dataclass
 from datetime import datetime, time
 from pathlib import Path
-from typing import Iterator
 
 import pyarrow as pa
 import pyarrow.parquet as pq
 from openpyxl import load_workbook
 
+from redopt.artifacts import PeriodScope
 from redopt.utils import read_gtfs_csv
 
 SOURCE_COLUMNS = [
@@ -377,9 +378,8 @@ def ingest_demand_workbook(
 
     processed_dir.mkdir(parents=True, exist_ok=True)
     reports_dir.mkdir(parents=True, exist_ok=True)
-    period_token = period.replace("-", "_")
-    output_path = processed_dir / (
-        f"demand_boardings_{period_token}.parquet"
+    output_path = PeriodScope(period).path(
+        processed_dir, "demand_boardings", ".parquet"
     )
     temporary_path = output_path.with_suffix(".tmp.parquet")
     report_path = reports_dir / "demand_quality_report.json"

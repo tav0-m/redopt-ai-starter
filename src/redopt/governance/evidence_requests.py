@@ -9,6 +9,7 @@ import pandas as pd
 import pyarrow as pa
 import pyarrow.parquet as pq
 
+from redopt.artifacts import NetworkScope
 
 REQUIRED_COLUMNS = {
     "decision_id",
@@ -435,15 +436,11 @@ def prepare_evidence_requests(
 
     processed_dir.mkdir(parents=True, exist_ok=True)
     reports_dir.mkdir(parents=True, exist_ok=True)
-    period_token = period.replace("-", "_")
-    date_token = reference_date.replace("-", "_")
-    day_token = day_type.lower()
-    stem = (
-        f"variant_evidence_requests_{period_token}_{date_token}_{day_token}"
-    )
-    output_path = processed_dir / f"{stem}.parquet"
-    csv_path = processed_dir / f"{stem}.csv"
-    report_path = reports_dir / f"{stem}.json"
+    scope = NetworkScope(period, reference_date, day_type)
+    name = "variant_evidence_requests"
+    output_path = scope.path(processed_dir, name, ".parquet")
+    csv_path = scope.path(processed_dir, name, ".csv")
+    report_path = scope.path(reports_dir, name, ".json")
     table = pa.Table.from_pandas(
         requests,
         schema=EVIDENCE_REQUEST_SCHEMA,
@@ -462,9 +459,9 @@ def prepare_evidence_requests(
         period=period,
         reference_date=reference_date,
         day_type=day_type,
-        evidence_rows=int(len(evidence)),
-        needs_evidence_rows=int(len(needs_evidence)),
-        request_rows=int(len(requests)),
+        evidence_rows=len(evidence),
+        needs_evidence_rows=len(needs_evidence),
+        request_rows=len(requests),
         open_request_rows=int(
             requests["evidence_status"].eq("OPEN").sum()
         ),

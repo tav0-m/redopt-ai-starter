@@ -9,7 +9,6 @@ from datetime import UTC, datetime
 from pathlib import Path
 from uuid import uuid4
 
-
 MANIFEST_FILENAME = ".redopt-storage-manifest.json"
 MANIFEST_SCHEMA_VERSION = 1
 COPY_BUFFER_BYTES = 4 * 1024 * 1024

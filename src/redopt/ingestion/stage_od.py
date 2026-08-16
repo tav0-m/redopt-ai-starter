@@ -3,10 +3,9 @@ from __future__ import annotations
 import json
 import sqlite3
 from collections import Counter
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import asdict, dataclass
 from pathlib import Path
-from typing import Sequence
 from uuid import uuid4
 
 import pandas as pd
@@ -17,9 +16,9 @@ from redopt.ingestion.stages import (
     HALF_HOUR_PATTERN,
     STAGE_FILENAME_PATTERN,
     VALID_DAY_TYPES,
-    _normalise_token,
     _sha256_file,
 )
+from redopt.utils import normalise_token
 
 OD_SOURCE_COLUMNS = [
     "tipo_dia",
@@ -137,8 +136,8 @@ def _prepare_od_chunk(
     source_name: str,
 ) -> tuple[pd.DataFrame, dict[str, object]]:
     frame = chunk.copy()
-    frame["day_type"] = frame["tipo_dia"].map(_normalise_token)
-    frame["mode"] = frame["tipo_transporte"].map(_normalise_token)
+    frame["day_type"] = frame["tipo_dia"].map(normalise_token)
+    frame["mode"] = frame["tipo_transporte"].map(normalise_token)
     invalid_days = sorted(set(frame["day_type"]) - VALID_DAY_TYPES)
     if invalid_days:
         raise StageOdValidationError(
@@ -386,7 +385,7 @@ def _write_parquet(
             if not rows:
                 break
             table = pa.Table.from_pylist(
-                [dict(zip(columns, row)) for row in rows],
+                [dict(zip(columns, row, strict=True)) for row in rows],
                 schema=OD_OUTPUT_SCHEMA,
             )
             if writer is None:

@@ -1,13 +1,14 @@
 from __future__ import annotations
 
 import json
-import re
-import unicodedata
 from dataclasses import asdict, dataclass
 from pathlib import Path
 
 import pandas as pd
 import pyarrow.dataset as ds
+
+from redopt.artifacts import route_token
+from redopt.utils import normalise_token
 
 
 class RouteDemandError(ValueError):
@@ -24,15 +25,6 @@ class RouteDemandSummary:
     average_boardings: float
     directions: list[dict[str, object]]
     report_path: str
-
-
-def _normalise_token(value: object) -> str:
-    token = str(value).strip()
-    return "".join(
-        character
-        for character in unicodedata.normalize("NFKD", token)
-        if not unicodedata.combining(character)
-    ).upper()
 
 
 def _available_route_text(frame: pd.DataFrame, limit: int = 20) -> str:
@@ -94,11 +86,6 @@ def _load_selected_stages(
     return table.to_pandas()
 
 
-def _safe_report_token(value: str) -> str:
-    token = re.sub(r"[^A-Za-z0-9_-]+", "_", value.strip())
-    return token.strip("_") or "route"
-
-
 def build_route_demand_summary(
     stage_path: Path,
     crosswalk_path: Path,
@@ -123,7 +110,7 @@ def build_route_demand_summary(
         if not path.exists():
             raise RouteDemandError(f"No existe {label}: {path}")
 
-    selected_day_type = _normalise_token(day_type)
+    selected_day_type = normalise_token(day_type)
     crosswalk = pd.read_parquet(
         crosswalk_path,
         columns=[
@@ -305,7 +292,7 @@ def build_route_demand_summary(
         reports_dir
         / (
             f"route_demand_{period.replace('-', '_')}_"
-            f"{_safe_report_token(route_id)}{direction_token}_"
+            f"{route_token(route_id)}{direction_token}_"
             f"{selected_day_type.lower()}.json"
         )
     )

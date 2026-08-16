@@ -7,13 +7,13 @@ from pathlib import Path
 
 import pandas as pd
 
+from redopt.artifacts import DateScope
 from redopt.processing.circularity import (
     CONFIRMED_CIRCULAR_SHARE_PCT,
     MAXIMUM_CLOSURE_RATIO_PCT,
     MAXIMUM_TERMINAL_GAP_KM,
     MINIMUM_CIRCULAR_DISTANCE_KM,
 )
-
 
 REQUIRED_COLUMNS = {
     "route_id",
@@ -235,8 +235,9 @@ def audit_circular_routes(
     total_trips = int(frame["scheduled_trip_templates"].sum())
 
     reports_dir.mkdir(parents=True, exist_ok=True)
-    date_token = reference_date.isoformat().replace("-", "_")
-    report_path = reports_dir / f"route_circularity_{date_token}.json"
+    report_path = DateScope(reference_date).path(
+        reports_dir, "route_circularity", ".json"
+    )
     result = CircularRouteAuditResult(
         source_path=str(circularity_path),
         feed_info_path=str(feed_info_path),
@@ -245,7 +246,7 @@ def audit_circular_routes(
         feed_version=feed_version,
         feed_start_date=feed_start.isoformat(),
         feed_end_date=feed_end.isoformat(),
-        route_direction_rows=int(len(frame)),
+        route_direction_rows=len(frame),
         unique_routes=int(frame["route_id"].nunique()),
         confirmed_circular_rows=int(confirmed.sum()),
         confirmed_circular_routes=int(

@@ -27,9 +27,12 @@ Al completar el pipeline tendrás:
 
 ## 1. Requisitos
 
-- Python 3.11 o 3.12.
+- Python 3.12 o superior.
 - Git, recomendado.
 - Al menos 5 GB libres para trabajar con la semana de Tabla de Etapas.
+
+El código usa f-strings con saltos de línea (PEP 701), disponibles desde
+Python 3.12. Versiones anteriores fallan al importar el paquete.
 
 ## 2. Instalación rápida en Windows
 
@@ -45,9 +48,25 @@ O instala manualmente desde PowerShell:
 python -m venv .venv
 .venv\Scripts\Activate.ps1
 python -m pip install --upgrade pip
-pip install -r requirements.txt
-python -m pip install -e . --no-build-isolation
+python -m pip install -e .[dev] --no-build-isolation
 copy .env.example .env
+```
+
+Las dependencias se declaran en `pyproject.toml`, que es el único punto de
+verdad: `dependencies` para la ejecución y el extra `dev` para pytest, ruff,
+mypy y cobertura. La instalación registra el comando `redopt`, equivalente a
+`python -m redopt.cli`:
+
+```powershell
+redopt project-status
+```
+
+Para reproducir localmente lo mismo que verifica la integración continua:
+
+```powershell
+python -m ruff check .
+python -m mypy
+python -m pytest --cov --cov-report=term-missing
 ```
 
 Si PowerShell bloquea la activación:
@@ -486,6 +505,12 @@ secuencia de paradas que explica más flujo OD, reconstruye subidas, bajadas y
 pasajeros simultáneos promedio por tramo, y los divide por las salidas y plazas
 programadas del período. La métrica de carga es un promedio entre salidas:
 **no representa el máximo observado de un bus individual**.
+
+El perfil también reconstruye la carga de cada tramo para cada fecha y publica
+un IC95 t de la media diaria. Las fechas sin flujo OD mapeado se incorporan
+como cero. La interfaz muestra la carga media y su límite superior; este último
+sirve para escenarios conservadores, pero todavía no está calibrado con
+períodos futuros independientes.
 
 Revisa siempre `sequence_coverage_pct`. Una cobertura inferior a 90 % deja el
 resultado como diagnóstico exploratorio: suele señalar variantes, servicios
@@ -1034,10 +1059,11 @@ Cuando el piloto detecte una carga sobre el umbral, simula demanda y salidas
 sin modificar la oferta programada. Para C02 sentido 0:
 
 ```powershell
-python -m redopt.cli simulate-route-capacity --route C02 --direction 0 --model circular --day-type LABORAL --period 2026-04 --target-load 85 --demand-changes=-10,0,10 --max-added-departures 4
+python -m redopt.cli simulate-route-capacity --route C02 --direction 0 --model circular --day-type LABORAL --period 2026-04 --target-load 85 --demand-changes=-10,0,10 --max-added-departures 12
 ```
 
-El análisis selecciona el tramo de mayor carga de cada período y aplica:
+El análisis selecciona el tramo con mayor límite superior IC95 de carga en
+cada período y aplica:
 
 ```text
 carga proyectada = demanda del tramo × factor de demanda
@@ -1045,17 +1071,15 @@ carga proyectada = demanda del tramo × factor de demanda
                        × plazas promedio por salida)
 ```
 
-El escenario asume que cada salida agregada conserva las `90` plazas promedio
-actuales. Para la punta `PMA` de C02, tramo `PC396 → PC397`, el resultado es:
+La salida conserva dos requerimientos: `required_additional_departures` usa la
+media y `uncertainty_adjusted_required_additional_departures` usa el límite
+superior IC95. La factibilidad posterior utiliza el segundo. Si la grilla no
+alcanza ese requerimiento, el comando informa `INSUFFICIENT_SCENARIO_RANGE` y
+debe repetirse con un `--max-added-departures` mayor.
 
-- demanda `-10 %`: `1` salida adicional y carga proyectada `83,58 %`;
-- demanda central: `3` salidas adicionales y carga proyectada `80,48 %`;
-- demanda `+10 %`: `4` salidas adicionales y carga proyectada `83,00 %`.
-
-También se identifican medidas preventivas en `TPMA` y `FPMA` bajo crecimiento
-de demanda. Estas cifras no constituyen un plan operacional aprobado: deben
-validarse contra flota disponible, costos, tráfico, tiempos de ciclo y
-regularidad. Todas las filas mantienen `proposal_only=True`,
+Estas cifras no constituyen un plan operacional aprobado: deben validarse
+contra flota disponible, costos, tráfico, tiempos de ciclo y regularidad. Todas
+las filas mantienen `proposal_only=True`,
 `human_review_required=True` y
 `automatic_supply_change_allowed=False`.
 
@@ -1078,15 +1102,11 @@ buses activos adicionales = salidas adicionales × tiempo de ciclo
 buses con reserva = techo(buses activos × (1 + reserva porcentual))
 ```
 
-Para C02 en `PMA`, el GTFS histórico entrega `81,65 min`; con `10 min` de
-recuperación, el ciclo estimado es `91,65 min`. La propuesta central cambia el
-intervalo promedio de `7,50` a `6,00 min`, requiere aproximadamente `4` buses
-incluyendo una reserva de `15 %`, agrega `4,58 horas-bus` y `52,47 vehículo-km`
-por día de servicio.
-
-En la sensibilidad de demanda `+10 %`, las recomendaciones afectan `PMA`,
-`TPMA` y `FPMA`: suman `7` salidas, un máximo aproximado de `5` buses con
-reserva, `10,40 horas-bus` y `122,43 vehículo-km` adicionales por día.
+La evaluación conserva el requerimiento calculado con la media, pero dimensiona
+frecuencia, flota, horas-bus y vehículo-km mediante
+`departure_requirement_basis=CI95_UPPER_BOUND`. De esta forma queda visible el
+margen que proviene de variabilidad diaria y no se presenta como si fuera
+demanda observada con certeza.
 
 La evaluación queda en `REQUIRES_FLEET_AND_COST_INPUTS` mientras no se aporten
 datos operacionales reales. `--available-spare-buses` debe provenir de la

@@ -1,12 +1,42 @@
 from __future__ import annotations
 
 import math
+import unicodedata
 from pathlib import Path
+from typing import Any
 
 import pandas as pd
 
 
-def read_gtfs_csv(path: Path, **kwargs) -> pd.DataFrame:
+def normalise_token(value: object) -> str:
+    """Normaliza texto a mayúsculas sin diacríticos para comparar claves.
+
+    Estaba definida cuatro veces, en dos variantes que divergían: las de
+    `analysis.route_demand` y `analysis.stage_demand` hacían
+    `str(value).strip()`, de modo que un nulo producía el literal `"NAN"`
+    —una categoría fantasma que nunca coincide con `LABORAL` ni con
+    `BUS`—; las de `ingestion.stages` y `processing.service_crosswalk`
+    devolvían cadena vacía.
+
+    Se unifica en la variante que trata el nulo como ausencia, porque
+    fabricar una categoría a partir de un dato faltante es un error
+    silencioso: no falla, sólo reparte mal las filas.
+    """
+    try:
+        missing = bool(pd.isna(value))
+    except (TypeError, ValueError):
+        # pd.isna sobre una secuencia devuelve un array; ahí no hay
+        # ausencia escalar que interpretar.
+        missing = False
+    token = "" if missing else str(value).strip()
+    return "".join(
+        character
+        for character in unicodedata.normalize("NFKD", token)
+        if not unicodedata.combining(character)
+    ).upper()
+
+
+def read_gtfs_csv(path: Path, **kwargs: Any) -> pd.DataFrame:
     """Lee un archivo GTFS tolerando BOM y codificaciones frecuentes."""
     last_error: Exception | None = None
     for encoding in ("utf-8-sig", "utf-8", "latin-1"):

@@ -9,12 +9,13 @@ import pandas as pd
 import pyarrow as pa
 import pyarrow.parquet as pq
 
+from redopt.artifacts import DateScope
 from redopt.processing.service_crosswalk import (
     _clean_excel_code,
-    _normalise_token,
     _select_snapshot,
     _sha256_file,
 )
+from redopt.utils import normalise_token
 
 METRIC_PREFIXES = {
     "Frec": "scheduled_frequency_buses_per_hour",
@@ -101,9 +102,7 @@ class OperationalSupplyResult:
 
 
 def _minutes(value: object, *, label: str) -> int:
-    if isinstance(value, pd.Timestamp):
-        selected = value.time()
-    elif isinstance(value, datetime):
+    if isinstance(value, pd.Timestamp | datetime):
         selected = value.time()
     elif isinstance(value, time):
         selected = value
@@ -145,7 +144,7 @@ def _read_metric_sheet(
     records: list[pd.DataFrame] = []
     period_order_by_day: dict[str, int] = {}
     for column, raw_day_type in zip(period_columns, day_types, strict=True):
-        day_type = _normalise_token(raw_day_type)
+        day_type = normalise_token(raw_day_type)
         period_code = _clean_excel_code(frame.iloc[2, column])
         if day_type not in {"LABORAL", "SABADO", "DOMINGO"}:
             raise OperationalSupplyError(
@@ -185,7 +184,7 @@ def _read_metric_sheet(
         ).to_numpy()
         selected["direction_code"] = (
             selected["direction_label"]
-            .map(_normalise_token)
+            .map(normalise_token)
             .map({"IDA": "I", "RET": "R"})
         )
         selected["direction_id"] = selected["direction_code"].map(
@@ -217,7 +216,7 @@ def _read_metric_sheet(
             & selected["route_id"].ne("")
             & selected["direction_code"].notna()
         ]
-        records.append(selected[KEY_COLUMNS + [metric_column]])
+        records.append(selected[[*KEY_COLUMNS, metric_column]])
 
     long_frame = pd.concat(records, ignore_index=True)
     duplicates = int(long_frame.duplicated(KEY_COLUMNS, keep=False).sum())
@@ -459,9 +458,9 @@ def build_operational_supply(
 
     processed_dir.mkdir(parents=True, exist_ok=True)
     reports_dir.mkdir(parents=True, exist_ok=True)
-    date_token = reference_date.isoformat().replace("-", "_")
-    output_path = processed_dir / f"operational_supply_{date_token}.parquet"
-    report_path = reports_dir / f"operational_supply_{date_token}.json"
+    scope = DateScope(reference_date)
+    output_path = scope.path(processed_dir, "operational_supply", ".parquet")
+    report_path = scope.path(reports_dir, "operational_supply", ".json")
     table = pa.Table.from_pandas(
         supply,
         schema=OPERATIONAL_SUPPLY_SCHEMA,
@@ -479,7 +478,7 @@ def build_operational_supply(
         snapshot_sheet=snapshot.sheet_name,
         snapshot_valid_from=snapshot.valid_from.isoformat(),
         snapshot_valid_to=snapshot.valid_to.isoformat(),
-        output_rows=int(len(supply)),
+        output_rows=len(supply),
         active_rows=active_rows,
         unique_routes=int(supply["route_id"].str.casefold().nunique()),
         unique_route_directions=int(

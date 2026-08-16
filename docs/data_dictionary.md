@@ -344,10 +344,16 @@ una secuencia GTFS representativa.
 | average_boardings_at_from_stop | Subidas promedio asignadas al inicio del tramo |
 | average_alightings_at_from_stop | Bajadas promedio asignadas a esa parada |
 | average_passenger_crossings_per_day | Pasajeros simultáneos promedio que cruzan el tramo |
+| daily_passenger_crossings_std | Desviación estándar de la carga diaria reconstruida |
+| average_passenger_crossings_ci95_lower / average_passenger_crossings_ci95_upper | IC95 t preliminar de la carga media del tramo |
+| sampling_uncertainty_status | `ESTIMATED`, `ZERO_VARIANCE`, `INSUFFICIENT_SERVICE_DAYS` o `NO_MAPPED_PASSENGERS` |
+| empirical_calibration_available / calibration_status | Distingue intervalo calculado de cobertura validada fuera de muestra |
 | scheduled_departures | Salidas programadas del período |
 | average_places_per_departure | Plazas programadas / salidas |
 | estimated_passengers_per_departure | Pasajeros del tramo / salidas |
+| estimated_passengers_per_departure_ci95_lower / estimated_passengers_per_departure_ci95_upper | Propagación del IC95 por salida programada |
 | estimated_load_factor_pct | Pasajeros del tramo / plazas programadas × 100 |
+| estimated_load_factor_ci95_lower_pct / estimated_load_factor_ci95_upper_pct | Propagación del IC95 a la carga estimada |
 | diagnostic_status | Comparabilidad de demanda mapeada y oferta |
 
 El reporte JSON añade cobertura de homologación de paradas, cobertura
@@ -357,6 +363,12 @@ programadas, no el máximo observado de un vehículo. Si
 `sequence_coverage_pct` es menor que 90 %, el perfil debe tratarse como
 exploratorio hasta revisar variantes, circularidad o bajadas estimadas.
 
+El perfil se reconstruye por separado para cada fecha de servicio, incluyendo
+ceros cuando el recorrido-tramo no tiene flujo OD mapeado en una fecha del
+corte. El IC95 se publica desde cinco fechas. Sigue siendo un intervalo de la
+**media diaria reconstruida**, no una medición del máximo de un bus ni una
+garantía operacional.
+
 El modelo `CIRCULAR` usa distancia modular entre origen y destino, incorpora
 un segmento adicional entre la última y la primera parada y comprueba
 conservación local:
@@ -365,6 +377,26 @@ conservación local:
 
 Sólo puede ejecutarse para un recorrido-sentido `CONFIRMED_CIRCULAR` y nunca
 reemplaza automáticamente el archivo lineal.
+
+## capacity_scenarios_AAAA_MM_recorrido_sentido_modelo_tipo_dia.parquet
+
+Simula cambios de demanda y salidas adicionales sobre el tramo cuyo límite
+superior de carga IC95 es mayor en cada período.
+
+| Campo | Uso |
+|---|---|
+| peak_selection_method | `MAX_CI95_UPPER_LOAD_FACTOR` |
+| required_additional_departures | Salidas requeridas usando la carga media |
+| uncertainty_adjusted_required_additional_departures | Salidas requeridas usando el límite superior IC95 |
+| projected_peak_load_factor_ci95_upper_pct | Límite superior proyectado después de agregar salidas |
+| uncertainty_target_met | El límite superior queda bajo el objetivo |
+| scenario_grid_covers_uncertainty_requirements | El rango simulado incluye todos los requerimientos IC95 |
+
+La factibilidad operacional usa `CI95_UPPER_BOUND` como base de
+dimensionamiento, pero conserva el requerimiento por media para explicar el
+margen incorporado. Como los intervalos todavía no están calibrados fuera de
+muestra, todas las filas siguen siendo propuestas con revisión humana y sin
+cambios automáticos de oferta.
 
 Cuando una parada aparece varias veces, se selecciona el arco dirigido
 positivo más corto. Un par con origen y destino idénticos y sin otra aparición

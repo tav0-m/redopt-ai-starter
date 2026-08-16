@@ -8,12 +8,12 @@ from dataclasses import asdict, dataclass
 from datetime import UTC, date, datetime
 from pathlib import Path
 
+from redopt.artifacts import ProfileScope, route_token
 from redopt.ingestion.gtfs_snapshots import (
     GtfsSnapshotError,
     select_gtfs_snapshot,
     snapshot_network_dir,
 )
-
 
 MIN_BUS_GTFS_COVERAGE_PCT = 98.0
 MIN_OD_STRICT_COVERAGE_PCT = 90.0
@@ -185,11 +185,6 @@ class _Checks:
             actual=value,
             expected=f"<= {maximum:.12g}",
         )
-
-
-def _safe_token(value: str) -> str:
-    cleaned = re.sub(r"[^A-Za-z0-9_-]+", "_", value.strip())
-    return cleaned[:100] or "route"
 
 
 def _load_json(
@@ -706,9 +701,7 @@ def _check_circular_load_pilot(
         }
         review_total = sum(operational_counts.values())
     except (TypeError, ValueError):
-        operational_counts = {
-            field: -1 for field in operational_fields
-        }
+        operational_counts = dict.fromkeys(operational_fields, -1)
         review_total = -1
     checks.add(
         "operations.circular_load_pilot",
@@ -733,7 +726,7 @@ def _check_circular_load_pilot(
             else "No se pudieron leer las revisiones operacionales."
         ),
         actual=operational_counts,
-        expected={field: 0 for field in operational_fields},
+        expected=dict.fromkeys(operational_fields, 0),
     )
 
     if data_exists:
@@ -851,6 +844,8 @@ def _check_capacity_scenarios(
     artifact_failures = 0
     stale_artifacts = 0
     quality_failures = 0
+    uncertainty_failures = 0
+    uncalibrated_reports = 0
     for _, report in loaded_reports:
         profile_path = Path(str(report.get("profile_path", "")))
         output_path = Path(str(report.get("output_path", "")))
@@ -860,15 +855,44 @@ def _check_capacity_scenarios(
             "conservative_required_additional_departures"
         )
         try:
+            baseline_required = int(required)
+            conservative_required = int(conservative)
+            adjusted_baseline_required = int(
+                report.get(
+                    "uncertainty_adjusted_baseline_required_additional_departures"
+                )
+            )
+            adjusted_conservative_required = int(
+                report.get(
+                    "uncertainty_adjusted_conservative_required_additional_departures"
+                )
+            )
             quality_valid = (
                 int(report.get("scenario_rows", 0)) > 0
-                and int(required) >= 0
-                and int(conservative) >= 0
+                and baseline_required >= 0
+                and conservative_required >= 0
+                and adjusted_baseline_required >= baseline_required
+                and adjusted_conservative_required
+                >= conservative_required
                 and 1 <= float(report.get("target_load_factor_pct")) <= 100
+                and report.get(
+                    "scenario_grid_covers_uncertainty_requirements"
+                )
+                is True
             )
         except (TypeError, ValueError):
             quality_valid = False
         quality_failures += int(not quality_valid)
+        uncertainty_valid = (
+            report.get("sampling_uncertainty_method")
+            == "STUDENT_T_MEAN_CI_95"
+            and report.get("peak_selection_method")
+            == "MAX_CI95_UPPER_LOAD_FACTOR"
+        )
+        uncertainty_failures += int(not uncertainty_valid)
+        uncalibrated_reports += int(
+            report.get("empirical_calibration_available") is not True
+        )
         artifacts_exist = all(
             path.is_file() for path in (profile_path, output_path, csv_path)
         )
@@ -902,6 +926,36 @@ def _check_capacity_scenarios(
             else f"Hay {quality_failures} escenario(s) inconsistentes."
         ),
         actual=quality_failures,
+        expected=0,
+    )
+    checks.add(
+        "model.capacity_uncertainty",
+        "modelado",
+        "PASS" if uncertainty_failures == 0 else "FAIL",
+        (
+            "Los escenarios seleccionan el tramo y las salidas con IC95."
+            if uncertainty_failures == 0
+            else (
+                f"Hay {uncertainty_failures} escenario(s) sin contrato "
+                "de incertidumbre válido."
+            )
+        ),
+        actual=uncertainty_failures,
+        expected=0,
+    )
+    checks.add(
+        "model.capacity_uncertainty_calibration",
+        "modelado",
+        "PASS" if uncalibrated_reports == 0 else "WARN",
+        (
+            "Los escenarios usan intervalos calibrados fuera de muestra."
+            if uncalibrated_reports == 0
+            else (
+                f"Hay {uncalibrated_reports} escenario(s) con IC95 "
+                "preliminar no calibrado."
+            )
+        ),
+        actual=uncalibrated_reports,
         expected=0,
     )
     checks.add(
@@ -1022,6 +1076,7 @@ def _check_capacity_feasibility(
     stale_artifacts = 0
     missing_input_reports = 0
     pending_schedule_reports = 0
+    uncertainty_failures = 0
     assessed_route_directions: set[tuple[str, int]] = set()
     for report_path, report in loaded_reports:
         input_paths = [
@@ -1045,7 +1100,7 @@ def _check_capacity_feasibility(
             newest_input = max(path.stat().st_mtime for path in input_paths)
             oldest_output = min(
                 path.stat().st_mtime
-                for path in output_paths + [report_path]
+                for path in [*output_paths, report_path]
             )
             stale_artifacts += int(oldest_output + 1 < newest_input)
         try:
@@ -1053,6 +1108,9 @@ def _check_capacity_feasibility(
             affected_periods = int(report.get("affected_periods"))
             departures = int(
                 report.get("total_required_additional_departures")
+            )
+            mean_departures = int(
+                report.get("total_mean_required_additional_departures")
             )
             maximum_buses = int(
                 report.get("maximum_estimated_additional_buses")
@@ -1066,11 +1124,21 @@ def _check_capacity_feasibility(
                 output_rows == affected_periods
                 and output_rows >= 0
                 and departures >= 0
+                and 0 <= mean_departures <= departures
                 and maximum_buses >= 0
                 and 0 <= fallback_periods <= affected_periods
                 and 0 <= recovery <= 180
                 and 0 <= reserve <= 100
                 and bool(report.get("overall_status"))
+            )
+            uncertainty_valid = (
+                report.get("departure_requirement_basis")
+                == "CI95_UPPER_BOUND"
+                and isinstance(
+                    report.get("empirical_calibration_available"),
+                    bool,
+                )
+                and bool(report.get("calibration_status"))
             )
             assessed_route_directions.add(
                 (
@@ -1080,7 +1148,9 @@ def _check_capacity_feasibility(
             )
         except (TypeError, ValueError):
             quality_valid = False
+            uncertainty_valid = False
         quality_failures += int(not quality_valid)
+        uncertainty_failures += int(not uncertainty_valid)
         missing_inputs = report.get("missing_operational_inputs")
         missing_input_reports += int(
             not isinstance(missing_inputs, list) or bool(missing_inputs)
@@ -1119,6 +1189,21 @@ def _check_capacity_feasibility(
             else f"Hay {quality_failures} evaluación(es) inconsistente(s)."
         ),
         actual=quality_failures,
+        expected=0,
+    )
+    checks.add(
+        "model.capacity_feasibility_uncertainty",
+        "modelado",
+        "PASS" if uncertainty_failures == 0 else "FAIL",
+        (
+            "La factibilidad dimensiona recursos con el límite superior IC95."
+            if uncertainty_failures == 0
+            else (
+                f"Hay {uncertainty_failures} evaluación(es) que no "
+                "usan una base de incertidumbre trazable."
+            )
+        ),
+        actual=uncertainty_failures,
         expected=0,
     )
     checks.add(
@@ -1356,6 +1441,94 @@ def _check_network_uncertainty(
         calibration_status,
         calibration_message,
         actual=calibration_available,
+        expected=True,
+    )
+
+
+def _check_profile_uncertainty(
+    checks: _Checks,
+    report: dict[str, object],
+) -> None:
+    try:
+        service_dates = report["service_dates"]
+        minimum_days = int(
+            report["sampling_uncertainty_minimum_service_days"]
+        )
+        eligible = int(report["sampling_uncertainty_eligible_rows"])
+        estimated = int(report["sampling_uncertainty_estimated_rows"])
+        zero_variance = int(
+            report["sampling_uncertainty_zero_variance_rows"]
+        )
+        insufficient = int(
+            report["sampling_uncertainty_insufficient_days_rows"]
+        )
+        no_passengers = int(
+            report["sampling_uncertainty_no_mapped_passenger_rows"]
+        )
+        output_rows = int(report["output_rows"])
+        nominal_coverage = float(
+            report["sampling_uncertainty_nominal_coverage_pct"]
+        )
+    except (KeyError, TypeError, ValueError):
+        checks.add(
+            "model.profile_sampling_uncertainty",
+            "modelado",
+            "FAIL",
+            "El perfil no contiene el contrato de incertidumbre.",
+        )
+        return
+
+    service_days = len(service_dates) if isinstance(service_dates, list) else 0
+    method_valid = (
+        report.get("sampling_uncertainty_method")
+        == "STUDENT_T_MEAN_CI_95"
+        and math.isclose(nominal_coverage, 95.0)
+        and minimum_days >= 2
+    )
+    if not method_valid:
+        uncertainty_status = "FAIL"
+    elif service_days >= minimum_days and eligible > 0:
+        uncertainty_status = "PASS"
+    else:
+        uncertainty_status = "WARN"
+    checks.add(
+        "model.profile_sampling_uncertainty",
+        "modelado",
+        uncertainty_status,
+        (
+            f"IC95 de carga disponible para {eligible} tramos con "
+            f"{service_days} días."
+            if uncertainty_status == "PASS"
+            else "El IC95 de carga está ausente o tiene muestra insuficiente."
+        ),
+        actual={"service_days": service_days, "eligible_rows": eligible},
+        expected={"minimum_days": minimum_days, "eligible_rows": "> 0"},
+    )
+    reconciled = (
+        eligible == estimated + zero_variance
+        and output_rows == eligible + insufficient + no_passengers
+    )
+    checks.add(
+        "quality.profile_uncertainty_contract",
+        "calidad",
+        "PASS" if reconciled else "FAIL",
+        (
+            "Los estados de incertidumbre cubren todos los tramos."
+            if reconciled
+            else "Los estados de incertidumbre no reconcilian el perfil."
+        ),
+    )
+    calibration = report.get("empirical_calibration_available")
+    checks.add(
+        "model.profile_uncertainty_calibration",
+        "modelado",
+        "PASS" if calibration is True else "WARN",
+        (
+            "La cobertura del perfil fue calibrada fuera de muestra."
+            if calibration is True
+            else "El IC95 del perfil aún no fue calibrado fuera de muestra."
+        ),
+        actual=calibration,
         expected=True,
     )
 
@@ -3220,33 +3393,15 @@ def build_project_status(
         profile_route.strip() if profile_route else None
     )
     if selected_profile_route:
-        route_token = _safe_token(selected_profile_route)
-        profile_direction_token = (
-            f"sentido_{profile_direction}_"
-            if profile_direction is not None
-            else ""
+        profile_scope = ProfileScope(
+            period=selected_period,
+            route_id=selected_profile_route,
+            day_type=selected_day_type,
+            direction_id=profile_direction,
+            profile_model=selected_profile_model,
         )
-        profile_model_token = (
-            "circular_"
-            if selected_profile_model == "CIRCULAR"
-            else ""
-        )
-        profile_path = (
-            processed_dir
-            / (
-                f"route_load_profile_{period_token}_{route_token}_"
-                f"{profile_direction_token}"
-                f"{profile_model_token}{day_token}.parquet"
-            )
-        )
-        profile_report_path = (
-            reports_dir
-            / (
-                f"route_load_profile_{period_token}_{route_token}_"
-                f"{profile_direction_token}"
-                f"{profile_model_token}{day_token}.json"
-            )
-        )
+        profile_path = profile_scope.path(processed_dir, ".parquet")
+        profile_report_path = profile_scope.path(reports_dir, ".json")
         checks.file(
             "processed.profile",
             "procesados",
@@ -3303,6 +3458,7 @@ def build_project_status(
                 "Error de balance del perfil",
                 MAX_BALANCE_ERROR,
             )
+            _check_profile_uncertainty(checks, profile_report)
             if selected_profile_model == "CIRCULAR":
                 checks.metric_maximum(
                     "quality.circular_cut_sensitivity",
@@ -3432,7 +3588,7 @@ def build_project_status(
         )
         map_candidates = sorted(
             (reports_dir / "maps").glob(
-                f"route_{route_token}_*.html"
+                f"route_{route_token(selected_profile_route)}_*.html"
             )
         )
         checks.add(

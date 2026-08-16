@@ -6,7 +6,6 @@ from dataclasses import dataclass
 import numpy as np
 import pandas as pd
 
-
 EARTH_RADIUS_KM = 6371.0088
 MINIMUM_CIRCULAR_DISTANCE_KM = 2.0
 MAXIMUM_TERMINAL_GAP_KM = 0.5
@@ -260,7 +259,7 @@ def build_route_circularity(
                 "route_id": str(first["route_id"]),
                 "direction_id": str(first["direction_id"]),
                 "pattern_id": _pattern_id(stop_ids),
-                "number_of_stops": int(len(trip)),
+                "number_of_stops": len(trip),
                 "start_stop_id": str(first["stop_id"]),
                 "start_stop_name": str(first["stop_name"]),
                 "end_stop_id": str(last["stop_id"]),

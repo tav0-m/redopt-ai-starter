@@ -16,7 +16,7 @@ from redopt.analysis.network_exceptions import (
     DEMAND_WITHOUT_SUPPLY,
     SUPPLY_WITHOUT_DEMAND,
 )
-
+from redopt.artifacts import NetworkScope
 
 HIGH_RELATION_SCORE = 75.0
 MEDIUM_RELATION_SCORE = 55.0
@@ -926,16 +926,11 @@ def audit_route_variants(
 
     processed_dir.mkdir(parents=True, exist_ok=True)
     reports_dir.mkdir(parents=True, exist_ok=True)
-    period_token = period.replace("-", "_")
-    date_token = supply_reference_date.replace("-", "_")
-    day_token = selected_day_type.lower()
-    stem = (
-        f"route_variant_candidates_{period_token}_{date_token}_"
-        f"{day_token}"
-    )
-    output_path = processed_dir / f"{stem}.parquet"
-    csv_path = processed_dir / f"{stem}.csv"
-    report_path = reports_dir / f"{stem}.json"
+    scope = NetworkScope(period, supply_reference_date, selected_day_type)
+    name = "route_variant_candidates"
+    output_path = scope.path(processed_dir, name, ".parquet")
+    csv_path = scope.path(processed_dir, name, ".csv")
+    report_path = scope.path(reports_dir, name, ".json")
     table = pa.Table.from_pandas(
         candidates,
         schema=VARIANT_CANDIDATE_SCHEMA,
@@ -988,7 +983,7 @@ def audit_route_variants(
         candidate_families=int(
             candidates["route_family"].nunique()
         ),
-        candidate_rows=int(len(candidates)),
+        candidate_rows=len(candidates),
         high_relation_rows=int(
             candidates["relation_level"].eq("HIGH").sum()
         ),

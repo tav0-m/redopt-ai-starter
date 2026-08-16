@@ -1,13 +1,8 @@
-# Dependencias de desarrollo.
-setuptools>=69.0.0
-wheel>=0.45.0
-pandas>=2.2.0
-pyarrow>=16.0.0
-requests>=2.32.0
-python-dotenv>=1.0.0
-typer>=0.12.0
-rich>=13.7.0
-folium>=0.17.0
-numpy>=1.26.0
-openpyxl>=3.1.5
-pytest>=8.0.0
+# Las dependencias reales viven en pyproject.toml, que es el único punto
+# de verdad. Este archivo sólo instala el proyecto con sus extras de
+# desarrollo (pytest, ruff, mypy, cobertura).
+#
+#   pip install -r requirements.txt
+#
+# equivale a `pip install -e .[dev]`.
+-e .[dev]

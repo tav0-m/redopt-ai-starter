@@ -9,7 +9,6 @@ from redopt.processing.circularity import build_route_circularity
 from redopt.processing.destinations import build_route_direction_destinations
 from redopt.utils import gtfs_time_to_seconds, read_gtfs_csv
 
-
 EARTH_RADIUS_KM = 6371.0088
 
 

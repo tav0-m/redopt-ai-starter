@@ -16,8 +16,8 @@ from redopt.analysis.load_profiles import (
     _patterns_from_frame,
     _select_pattern,
 )
-from redopt.analysis.route_demand import _normalise_token
-
+from redopt.artifacts import DayScope
+from redopt.utils import normalise_token
 
 MINIMUM_STOP_HOMOLOGY_COVERAGE_PCT = 98.0
 MINIMUM_CIRCULAR_SEQUENCE_COVERAGE_PCT = 95.0
@@ -406,7 +406,7 @@ def audit_circular_load_readiness(
             (trip_sequence_path, "secuencias GTFS"),
         )
     )
-    selected_day_type = _normalise_token(day_type)
+    selected_day_type = normalise_token(day_type)
     if selected_day_type not in {"LABORAL", "SABADO", "DOMINGO"}:
         raise CircularLoadReadinessError(
             "day_type debe ser LABORAL, SABADO o DOMINGO."
@@ -540,14 +540,16 @@ def audit_circular_load_readiness(
             sort=False,
         )
     }
-    mapping_by_key = {
+    # dict(groupby) no equivale a la comprensión: pandas expone las
+    # claves de otra forma y el constructor falla.
+    mapping_by_key = {  # noqa: C416
         key: group
         for key, group in mapping.groupby(
             ["route_id", "direction_id"],
             sort=False,
         )
     }
-    od_by_key = {
+    od_by_key = {  # noqa: C416
         key: group
         for key, group in od.groupby(
             ["route_id", "direction_id"],
@@ -808,12 +810,11 @@ def audit_circular_load_readiness(
 
     processed_dir.mkdir(parents=True, exist_ok=True)
     reports_dir.mkdir(parents=True, exist_ok=True)
-    date_token = reference_date.replace("-", "_")
-    day_token = selected_day_type.lower()
-    stem = f"circular_load_readiness_{date_token}_{day_token}"
-    output_path = processed_dir / f"{stem}.parquet"
-    csv_path = reports_dir / f"{stem}.csv"
-    report_path = reports_dir / f"{stem}.json"
+    scope = DayScope(reference_date, selected_day_type)
+    name = "circular_load_readiness"
+    output_path = scope.path(processed_dir, name, ".parquet")
+    csv_path = scope.path(reports_dir, name, ".csv")
+    report_path = scope.path(reports_dir, name, ".json")
     pq.write_table(
         pa.Table.from_pandas(
             output,
@@ -874,7 +875,7 @@ def audit_circular_load_readiness(
         reference_date=reference_date,
         day_type=selected_day_type,
         service_dates=service_dates,
-        confirmed_circular_route_directions=int(len(output)),
+        confirmed_circular_route_directions=len(output),
         operationally_mapped_route_directions=int(
             output["operational_mapping_status"].eq("MAPPED").sum()
         ),

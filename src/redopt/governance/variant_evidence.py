@@ -8,11 +8,11 @@ from pathlib import Path
 
 import pandas as pd
 
+from redopt.artifacts import NetworkScope
 from redopt.governance.variant_decisions import (
     DECISION_COLUMNS,
     validate_variant_decisions,
 )
-
 
 EVIDENCE_COLUMNS = [
     "decision_id",
@@ -727,15 +727,11 @@ def audit_variant_evidence(
 
     processed_dir.mkdir(parents=True, exist_ok=True)
     reports_dir.mkdir(parents=True, exist_ok=True)
-    period_token = period.replace("-", "_")
-    date_token = reference_date.replace("-", "_")
-    day_token = day_type.lower()
-    stem = (
-        f"route_variant_evidence_{period_token}_{date_token}_{day_token}"
-    )
-    output_path = processed_dir / f"{stem}.parquet"
-    csv_path = processed_dir / f"{stem}.csv"
-    report_path = reports_dir / f"{stem}.json"
+    scope = NetworkScope(period, reference_date, day_type)
+    name = "route_variant_evidence"
+    output_path = scope.path(processed_dir, name, ".parquet")
+    csv_path = scope.path(processed_dir, name, ".csv")
+    report_path = scope.path(reports_dir, name, ".json")
     temporary_path = output_path.with_suffix(".parquet.part")
     evidence.to_parquet(
         temporary_path,
@@ -760,7 +756,7 @@ def audit_variant_evidence(
         period=period,
         reference_date=reference_date,
         day_type=day_type,
-        decision_rows=int(len(evidence)),
+        decision_rows=len(evidence),
         ready_for_human_review_rows=int(
             readiness_counts.get("READY_FOR_HUMAN_REVIEW", 0)
         ),
@@ -779,7 +775,7 @@ def audit_variant_evidence(
         gtfs_feed_start_date=feed_start.isoformat(),
         gtfs_feed_end_date=feed_end.isoformat(),
         gtfs_temporal_gap_days=gtfs_gap,
-        official_source_rows=int(len(sources)),
+        official_source_rows=len(sources),
         output_sha256=_sha256(output_path),
         overall_status=(
             "NEEDS_EVIDENCE"

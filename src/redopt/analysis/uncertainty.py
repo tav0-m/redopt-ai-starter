@@ -1,12 +1,25 @@
 from __future__ import annotations
 
 import math
-
+from collections.abc import Iterable
+from dataclasses import dataclass
 
 MEAN_CI_METHOD = "STUDENT_T_MEAN_CI_95"
 MEAN_CI_NOMINAL_COVERAGE_PCT = 95.0
 MINIMUM_SERVICE_DAYS_FOR_MEAN_CI = 5
 WIDE_MEAN_CI_RELATIVE_WIDTH_PCT = 50.0
+
+
+@dataclass(frozen=True)
+class MeanCi95Summary:
+    sample_size: int
+    mean: float
+    sample_std: float | None
+    standard_error: float | None
+    lower: float | None
+    upper: float | None
+    relative_width_pct: float | None
+    status: str
 
 
 _T_CRITICAL_95_BY_DF = {
@@ -68,4 +81,66 @@ def mean_ci95_margin(sample_std: float, sample_size: int) -> float:
         student_t_critical_95(sample_size)
         * sample_std
         / math.sqrt(sample_size)
+    )
+
+
+def summarize_nonnegative_mean_ci95(
+    values: Iterable[float],
+    *,
+    minimum_sample_size: int = MINIMUM_SERVICE_DAYS_FOR_MEAN_CI,
+    no_signal_status: str = "NO_OBSERVED_DEMAND",
+) -> MeanCi95Summary:
+    """Resume una media no negativa y su IC95 t sin ocultar muestras cortas."""
+    sample = [float(value) for value in values]
+    if not sample:
+        raise ValueError("values debe contener al menos una observación.")
+    if minimum_sample_size < 2:
+        raise ValueError("minimum_sample_size debe ser al menos 2.")
+    if any(not math.isfinite(value) or value < -1e-9 for value in sample):
+        raise ValueError("values debe contener valores finitos no negativos.")
+    sample = [max(0.0, value) for value in sample]
+    sample_size = len(sample)
+    mean = sum(sample) / sample_size
+    sample_std = None
+    standard_error = None
+    if sample_size >= 2:
+        sample_variance = sum(
+            (value - mean) ** 2 for value in sample
+        ) / (sample_size - 1)
+        sample_std = math.sqrt(max(0.0, sample_variance))
+        standard_error = sample_std / math.sqrt(sample_size)
+    if mean <= 1e-12:
+        return MeanCi95Summary(
+            sample_size=sample_size,
+            mean=0.0,
+            sample_std=sample_std,
+            standard_error=standard_error,
+            lower=None,
+            upper=None,
+            relative_width_pct=None,
+            status=no_signal_status,
+        )
+    if sample_size < minimum_sample_size or sample_std is None:
+        return MeanCi95Summary(
+            sample_size=sample_size,
+            mean=mean,
+            sample_std=sample_std,
+            standard_error=standard_error,
+            lower=None,
+            upper=None,
+            relative_width_pct=None,
+            status="INSUFFICIENT_SERVICE_DAYS",
+        )
+    margin = mean_ci95_margin(sample_std, sample_size)
+    lower = max(0.0, mean - margin)
+    upper = mean + margin
+    return MeanCi95Summary(
+        sample_size=sample_size,
+        mean=mean,
+        sample_std=sample_std,
+        standard_error=standard_error,
+        lower=lower,
+        upper=upper,
+        relative_width_pct=(upper - lower) / mean * 100,
+        status=("ZERO_VARIANCE" if sample_std <= 1e-9 else "ESTIMATED"),
     )

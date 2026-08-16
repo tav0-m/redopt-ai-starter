@@ -6,7 +6,32 @@ build-backend = "setuptools.build_meta"
 name = "redopt-ai"
 version = "0.1.0"
 description = "Predicción y optimización del transporte público de Santiago"
-requires-python = ">=3.11"
+requires-python = ">=3.12"
+dependencies = [
+    "pandas>=2.2.0,<3",
+    "pyarrow>=16.0.0,<25",
+    "numpy>=1.26.0,<3",
+    "requests>=2.32.0,<3",
+    "python-dotenv>=1.0.0,<2",
+    "typer>=0.12.0,<1",
+    "rich>=13.7.0,<15",
+    "folium>=0.17.0,<1",
+    "openpyxl>=3.1.5,<4",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8.0.0",
+    "pytest-cov>=7.0.0",
+    "ruff>=0.14.0",
+    "mypy>=1.18.0",
+    "types-requests",
+]
+# pandas-stubs se omite deliberadamente: tipa todo acceso a DataFrame como
+# `object` y produce ~300 falsos positivos sobre código correcto.
+
+[project.scripts]
+redopt = "redopt.cli:app"
 
 [tool.setuptools]
 package-dir = {"" = "src"}
@@ -18,3 +43,106 @@ where = ["src"]
 pythonpath = ["src"]
 testpaths = ["tests"]
 addopts = "-p no:cacheprovider"
+
+[tool.coverage.run]
+source = ["src/redopt"]
+branch = true
+
+[tool.coverage.report]
+show_missing = true
+skip_covered = true
+exclude_lines = [
+    "pragma: no cover",
+    "if TYPE_CHECKING:",
+    "raise NotImplementedError",
+]
+
+[tool.ruff]
+# 88 es el default de ruff/black. El código existente ronda 79 y no hay
+# que forzarlo a crecer; este límite sólo marca lo que sí es excesivo.
+line-length = 88
+target-version = "py312"
+src = ["src", "tests"]
+
+[tool.ruff.lint]
+select = [
+    "E",    # pycodestyle
+    "W",    # pycodestyle warnings
+    "F",    # pyflakes
+    "I",    # isort
+    "UP",   # pyupgrade
+    "B",    # flake8-bugbear
+    "C4",   # comprehensions
+    "SIM",  # simplify
+    "PTH",  # usar pathlib
+    "PD",   # pandas-vet
+    "NPY",  # numpy
+    "RUF",
+]
+ignore = [
+    "SIM108",  # el ternario no siempre es más legible aquí
+    "RUF001",  # los guiones largos del texto en español son deliberados
+    "RUF002",
+    "RUF003",
+]
+
+[tool.ruff.lint.per-file-ignores]
+# typer.Option/Argument en el default es el patrón idiomático de Typer.
+"src/redopt/cli.py" = ["B008"]
+# El script ajusta sys.path antes de importar el paquete.
+"run_pipeline.py" = ["E402"]
+"tests/*" = ["E501"]
+
+[tool.ruff.lint.isort]
+known-first-party = ["redopt"]
+
+[tool.mypy]
+python_version = "3.12"
+files = ["src/redopt"]
+ignore_missing_imports = true
+warn_unused_ignores = true
+warn_redundant_casts = true
+warn_unreachable = true
+no_implicit_optional = true
+check_untyped_defs = true
+
+# Núcleo de lógica pura: acá el tipado sí se exige por completo.
+# Ampliar esta lista a medida que se limpien módulos.
+[[tool.mypy.overrides]]
+module = [
+    "redopt.analysis.uncertainty",
+    "redopt.artifacts",
+    "redopt.config",
+    "redopt.utils",
+]
+disallow_untyped_defs = true
+disallow_incomplete_defs = true
+warn_return_any = true
+strict_equality = true
+
+# Deuda de tipado declarada, no escondida. Son módulos que operan sobre
+# DataFrames y JSON, donde `object` obliga a conversiones defensivas.
+# Regla: esta lista sólo puede encoger. Nunca agregar módulos nuevos.
+[[tool.mypy.overrides]]
+module = [
+    "redopt.analysis.capacity_scenarios",
+    "redopt.analysis.circular_load_pilot",
+    "redopt.analysis.circular_load_readiness",
+    "redopt.analysis.load_profiles",
+    "redopt.analysis.network_exceptions",
+    "redopt.analysis.operational_feasibility",
+    "redopt.analysis.route_variants",
+    "redopt.analysis.supply_demand",
+    "redopt.cli",
+    "redopt.governance.evidence_requests",
+    "redopt.governance.variant_decisions",
+    "redopt.governance.variant_overrides",
+    "redopt.ingestion.demand",
+    "redopt.ingestion.stage_od",
+    "redopt.ingestion.stages",
+    "redopt.processing.circularity",
+    "redopt.storage",
+    "redopt.validation.project_status",
+    "redopt.visualization.maps",
+]
+ignore_errors = true

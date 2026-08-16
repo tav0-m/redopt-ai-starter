@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import json
 import math
-import re
 from dataclasses import asdict, dataclass
 from pathlib import Path
 
@@ -11,7 +10,6 @@ import pyarrow as pa
 import pyarrow.dataset as ds
 import pyarrow.parquet as pq
 
-from redopt.analysis.route_demand import _normalise_token
 from redopt.analysis.supply_demand import (
     _assign_periods,
     _period_catalog,
@@ -24,6 +22,8 @@ from redopt.analysis.uncertainty import (
     WIDE_MEAN_CI_RELATIVE_WIDTH_PCT,
     student_t_critical_95,
 )
+from redopt.artifacts import NetworkScope, filter_token
+from redopt.utils import normalise_token
 
 NETWORK_KPI_SCHEMA = pa.schema(
     [
@@ -411,7 +411,7 @@ def build_network_kpis(
     ):
         if not path.exists():
             raise NetworkKpiError(f"No existe {label}: {path}")
-    selected_day_type = _normalise_token(day_type)
+    selected_day_type = normalise_token(day_type)
     if selected_day_type not in {"LABORAL", "SABADO", "DOMINGO"}:
         raise NetworkKpiError(
             "day_type debe ser LABORAL, SABADO o DOMINGO."
@@ -714,17 +714,9 @@ def build_network_kpis(
 
     processed_dir.mkdir(parents=True, exist_ok=True)
     reports_dir.mkdir(parents=True, exist_ok=True)
-    period_token = period.replace("-", "_")
-    date_token = supply_reference_date.replace("-", "_")
-    day_token = selected_day_type.lower()
-    output_path = (
-        processed_dir
-        / f"network_kpis_{period_token}_{date_token}_{day_token}.parquet"
-    )
-    report_path = (
-        reports_dir
-        / f"network_kpis_{period_token}_{date_token}_{day_token}.json"
-    )
+    scope = NetworkScope(period, supply_reference_date, selected_day_type)
+    output_path = scope.path(processed_dir, "network_kpis", ".parquet")
+    report_path = scope.path(reports_dir, "network_kpis", ".json")
     table = pa.Table.from_pandas(
         merged,
         schema=NETWORK_KPI_SCHEMA,
@@ -772,7 +764,7 @@ def build_network_kpis(
         reference_date=supply_reference_date,
         day_type=selected_day_type,
         service_dates=service_dates,
-        output_rows=int(len(merged)),
+        output_rows=len(merged),
         unique_routes=int(merged["route_id"].str.casefold().nunique()),
         unique_route_directions=int(
             merged[["route_id", "direction_id"]]
@@ -909,11 +901,6 @@ def build_network_kpis(
     return result
 
 
-def _safe_token(value: str) -> str:
-    token = re.sub(r"[^A-Za-z0-9_-]+", "_", value.strip())
-    return token.strip("_") or "all"
-
-
 def rank_network_kpis(
     kpi_path: Path,
     reports_dir: Path,
@@ -968,9 +955,9 @@ def rank_network_kpis(
     ].copy()
     selected_period = None
     if period_code is not None:
-        query = _normalise_token(period_code)
+        query = normalise_token(period_code)
         selected = selected.loc[
-            selected["period_code"].map(_normalise_token).eq(query)
+            selected["period_code"].map(normalise_token).eq(query)
         ]
         selected_period = query
     if direction_id is not None:
@@ -1040,13 +1027,13 @@ def rank_network_kpis(
         "day_type",
         "El dataset de KPIs",
     )
-    filter_token = _safe_token(selected_period or "all")
+    period_filter = filter_token(selected_period or "all")
     report_path = (
         reports_dir
         / (
             f"network_ranking_{period_value.replace('-', '_')}_"
             f"{reference_date.replace('-', '_')}_{day_type.lower()}_"
-            f"{selected_metric}_{selected_order}_{filter_token}_"
+            f"{selected_metric}_{selected_order}_{period_filter}_"
             f"{selected_confidence}.json"
         )
     )
